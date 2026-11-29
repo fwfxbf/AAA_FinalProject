@@ -27,7 +27,7 @@ void App_Loop(void)
   switch (mode)                   /* 主逻辑 */
   {
     case MODE_IDLE:
-
+      Chassis_Stop();
       break;
 
     case MODE_TRACK:
@@ -37,6 +37,10 @@ void App_Loop(void)
     case MODE_REMOTE:
 
       break;
+
+    case MODE_ARM:
+
+    break;
   }
 
 }

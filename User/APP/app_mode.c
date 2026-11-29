@@ -12,8 +12,8 @@ static AppMode current_mode = MODE_IDLE;
 void App_Mode_Init(void)
 {
   current_mode = MODE_IDLE;
+  Chassis_Stop();
   Bsp_Printf("[APP] 初始化完毕\r\n");
-  //Chassis_Stop();
 }
 
 /* 获取当前模式 */
@@ -29,7 +29,7 @@ static void App_Mode_Set(AppMode new_mode)
     return;
 
   /* 切换模式前先停止底盘 */
-  //Chassis_Stop();
+  Chassis_Stop();
 
   current_mode = new_mode;
   
@@ -60,7 +60,6 @@ void App_Mode_Update(void)
   {
     if (current_mode == MODE_REMOTE)
     {
-      //Chassis_Stop();
       App_Mode_Set(MODE_IDLE);
     }
     return;
