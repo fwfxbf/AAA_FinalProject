@@ -25,8 +25,7 @@ AAA_FinalProject/
 │   │   └── bsp_line.c/.h
 │   ├── ARM/              P3：机械臂
 │   │   ├── arm.c/.h
-│   │   ├── drv_servo.c/.h
-│   │   └── arm_action.c/.h
+│   │   └── pca9685.c/.h
 │   └── APP/              P4：模式机、调度
 │       ├── app_main.c/.h
 │       └── app_mode.c/.h
@@ -55,3 +54,5 @@ PB5(SERVO_OE) PCA9685使能(默认高电平)
 ### 循迹
 PB10 I2C2_SCL\
 PB11 I2C2_SDA
+### 急停按钮
+PB15(ESTOP)
