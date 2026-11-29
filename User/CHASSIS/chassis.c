@@ -85,6 +85,7 @@ void Chassis_Stop(void)
         s_now_pwm[i]= 0;
         DrvMotor_Brake(i);          
     s_running = 0;
+    }
 }
 void Chassis_Task(void)
 {
