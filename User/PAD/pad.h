@@ -18,7 +18,7 @@
 #define PAD_A               (1UL << 12)
 #define PAD_B               (1UL << 13)
 #define PAD_X               (1UL << 14)
-#define PAD_Y               (1UL << 15)  /* 左扳机 LT 和右扳机 RT 不在此定义 */
+#define PAD_Y               (1UL << 15)  /* 摇杆与扳机不在此定义 */
 
 typedef struct {
   int16_t lx, ly, rx, ry;            /* 左右摇杆 -32768 ~ 32768 */
