@@ -43,4 +43,8 @@ void App_Loop(void)
     break;
   }
 
+  int16_t s_error = Track_GetError();
+
+  Bsp_Printf("[SENSOR] error:%d\r\n", s_error);
+
 }
