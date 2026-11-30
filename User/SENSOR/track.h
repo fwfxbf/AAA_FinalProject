@@ -14,7 +14,7 @@ typedef enum {
 
 void       Track_Init(void);
 void       Track_Task(void);
-int16_t    Track_GetError(void);
+int16_t    Track_GetError(void);  /* 左边感测为负，右边感测为正 */
 bool       Track_IsOnLine(void);
 uint8_t    Track_GetRaw(void);
 TrackState Track_GetState(void);
