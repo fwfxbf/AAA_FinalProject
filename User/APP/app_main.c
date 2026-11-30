@@ -48,7 +48,6 @@ void App_Loop(void)
     lx2vx = p->lx / 320;
     rx2w  = p->rx / 1320;   /* 手柄数据转速度 */
 
-    Chassis_Task();
 
     switch (mode)           /* 主逻辑 */
     {
@@ -71,6 +70,7 @@ void App_Loop(void)
 
       case MODE_REMOTE:                  /* 遥控底盘 */
         Chassis_SetVelocity(lx2vx, ly2vy, rx2w);
+        Chassis_Task();
         Bsp_Printf("[REMOTE] vx:%d vy:%d w:%d\r\n", lx2vx, ly2vy, rx2w);
 
         break;
