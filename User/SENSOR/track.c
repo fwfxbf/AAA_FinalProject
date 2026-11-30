@@ -6,12 +6,17 @@
 #define TRACK_ADDR   0x12U
 #define TRACK_REG    0x30U
 
+/* 模块极性：1 = 压线输出 0（需要取反），0 = 压线输出 1（不用取反） */
+#define TRACK_ACTIVE_LOW   1
+
 //阈值
 #define WIDTH_LINE       2U     //正常线宽：1~2 个探头
 #define WIDTH_SIDE       4U     //单侧横线：4~5 个探头（正常线最多 2~3 个）
 #define WIDTH_JUNCTION   6U     //十字 / 8 字交叉：>=6 个探头
 #define JUNC_CONFIRM     3U     //连续 3 拍才认路口
-#define TURN_MS          400U   //T 口开环转弯持续时间
+#define TURN_MIN_MS      150U   //转弯至少转这么久（防止刚进来就退出）
+#define TURN_TIMEOUT_MS  3000U  //转弯最多转这么久（保险丝，防止一直打转）
+#define CENTER_OK        40     //线中心偏离小于这个值就算"回到中间了"
 #define LOST_TIMEOUT_MS  500U   // 丢线超过 500ms 停车
 #define I2C_FAIL_MAX     5U     // I2C 连续失败 5 次就当丢线
 
@@ -51,7 +56,11 @@ static void Track_Sample(void)
         }
     } else {
         if (Bsp_I2c_Read(BSP_I2C2, TRACK_ADDR, &d, 1)) {
+#if TRACK_ACTIVE_LOW
+            s_raw  = (uint8_t)(~d);
+#else
             s_raw  = d;
+#endif
             s_fail = 0;
         } else if (++s_fail >= I2C_FAIL_MAX) {
             s_raw  = 0;
@@ -199,13 +208,23 @@ void Track_Task(void)
         }
         break;
 
-    /* 路口：开环转弯 */
+    /* 路口：转弯（看到线回到中间就停，时间只做保护） */
     case TRACK_TURNING:
         s_junc_cnt = 0;
         s_err      = (int16_t)(s_last_dir * 100);
-        if ((Bsp_GetMs() - s_state_ms) >= TURN_MS) {
-            s_state    = TRACK_JUNCTION;   // 转完先直行等离开横线，别马上再判路口
-            s_state_ms = Bsp_GetMs();
+
+        if ((Bsp_GetMs() - s_state_ms) >= TURN_MIN_MS) {
+            /* 线回到中间了 —— 转完了 */
+            if ((width > 0) && (width <= WIDTH_LINE) &&
+                (center > -CENTER_OK) && (center < CENTER_OK)) {
+                s_state    = TRACK_NORMAL;
+                s_state_ms = Bsp_GetMs();
+            }
+            /* 保险丝：转太久还没找到线，强制放弃 */
+            else if ((Bsp_GetMs() - s_state_ms) >= TURN_TIMEOUT_MS) {
+                s_state    = TRACK_NORMAL;
+                s_state_ms = Bsp_GetMs();
+            }
         }
         break;
 
@@ -221,11 +240,15 @@ void Track_Task(void)
         }
         break;
 
-    /* 停车 */
+    /* 停车（留出口：线回来了就恢复） */
     case TRACK_STOP:
     default:
         s_junc_cnt = 0;
         s_err      = 0;
+        if (width != 0) {
+            s_state    = TRACK_NORMAL;
+            s_state_ms = Bsp_GetMs();
+        }
         break;
     }
 }
