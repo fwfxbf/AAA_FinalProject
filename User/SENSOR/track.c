@@ -2,30 +2,29 @@
 #include "bsp_i2c.h"
 #include "bsp_time.h"
 
-/* ======================= 传感器参数 ======================= */
+//传感器参数
 #define TRACK_ADDR   0x12U
 #define TRACK_REG    0x30U
 
-/* ======================= 阈值 ======================= */
-#define WIDTH_LINE       2U     /* 正常线宽：1~2 个探头 */
-#define WIDTH_SIDE       3U     /* 单侧横线：3~5 个探头 */
-#define WIDTH_JUNCTION   6U     /* 十字 / 8 字交叉：>=6 个探头 */
-#define JUNC_CONFIRM     3U     /* 连续 3 拍才认路口 */
-#define SIDE_EDGE        60     /* 中心偏离超过 60 才算单侧 T 口 */
-#define TURN_MS          400U   /* T 口开环转弯持续时间 */
-#define LOST_TIMEOUT_MS  500U   /* 丢线超过 500ms 停车 */
-#define I2C_FAIL_MAX     5U     /* I2C 连续失败 5 次就当丢线 */
+//阈值
+#define WIDTH_LINE       2U     //正常线宽：1~2 个探头
+#define WIDTH_SIDE       4U     //单侧横线：4~5 个探头（正常线最多 2~3 个）
+#define WIDTH_JUNCTION   6U     //十字 / 8 字交叉：>=6 个探头
+#define JUNC_CONFIRM     3U     //连续 3 拍才认路口
+#define TURN_MS          400U   //T 口开环转弯持续时间
+#define LOST_TIMEOUT_MS  500U   // 丢线超过 500ms 停车
+#define I2C_FAIL_MAX     5U     // I2C 连续失败 5 次就当丢线
 
 /* X1 最左 → X8 最右 */
 static const int16_t W[8] = { -100, -71, -43, -14, 14, 43, 71, 100 };
 
-/* ======================= 预设路线 ======================= */
+//预设路线
 typedef enum { ACT_STRAIGHT = 0, ACT_LEFT, ACT_RIGHT } Act;
 
 static const Act PLAN[] = { ACT_STRAIGHT, ACT_RIGHT, ACT_LEFT };
 #define PLAN_NUM  (sizeof(PLAN) / sizeof(PLAN[0]))
 
-/* ======================= 内部状态 ======================= */
+//内部状态
 static uint8_t    s_raw;
 static bool       s_wait;
 static int16_t    s_err;
@@ -34,9 +33,10 @@ static uint8_t    s_junc_cnt;
 static uint32_t   s_state_ms;
 static int8_t     s_last_dir;
 static uint8_t    s_plan_idx;
-static uint8_t    s_fail;       /* I2C 连续失败次数 */
+static uint8_t    s_fail;       // I2C 连续失败次数
+static bool       s_armed;      // 已经看到过正常线，才允许识别下一个路口
 
-/* ======================= 采样（非阻塞，两拍一次）======================= */
+//采样（非阻塞，两拍一次）
 static void Track_Sample(void)
 {
     uint8_t reg = TRACK_REG;
@@ -46,7 +46,7 @@ static void Track_Sample(void)
         if (Bsp_I2c_Write(BSP_I2C2, TRACK_ADDR, &reg, 1)) {
             s_wait = true;
         } else if (++s_fail >= I2C_FAIL_MAX) {
-            s_raw  = 0;                 /* 通信挂了，当作丢线 */
+            s_raw  = 0;                 // 通信挂了，当作丢线
             s_fail = I2C_FAIL_MAX;
         }
     } else {
@@ -61,7 +61,8 @@ static void Track_Sample(void)
     }
 }
 
-/* ======================= 特征：连续黑的最大宽度 + 中心 ======================= */
+/* 特征：连续黑的最大宽度 + 中心 */
+
 static void Line_Feature(uint8_t raw, uint8_t *width, int16_t *center)
 {
     uint8_t best = 0;
@@ -93,7 +94,7 @@ static void Line_Feature(uint8_t raw, uint8_t *width, int16_t *center)
     }
 }
 
-/* ======================= 加权平均误差 ======================= */
+/* 加权平均误差 */
 static int16_t Line_WeightedError(uint8_t raw)
 {
     int32_t sum = 0;
@@ -109,7 +110,7 @@ static int16_t Line_WeightedError(uint8_t raw)
     return (n > 0) ? (int16_t)(sum / n) : 0;
 }
 
-/* ======================= 进路口：查路线表 ======================= */
+/* 进路口：查路线表 */
 static void Enter_Junction(void)
 {
     Act act = PLAN[s_plan_idx];
@@ -128,11 +129,12 @@ static void Enter_Junction(void)
         s_err      = (int16_t)(s_last_dir * 100);
     }
 
-    s_junc_cnt = 0;             /* 清掉去抖计数，避免残留导致误触发 */
+    s_junc_cnt = 0;             // 清掉去抖计数，避免残留导致误触发
+    s_armed    = false;         // 锁上：必须先看到正常线，才能认下一个路口
     s_state_ms = Bsp_GetMs();
 }
 
-/* ======================= 初始化 ======================= */
+/* 初始化 */
 void Track_Init(void)
 {
     Bsp_I2c_Init(BSP_I2C2);
@@ -146,9 +148,10 @@ void Track_Init(void)
     s_last_dir = 1;
     s_plan_idx = 0;
     s_fail     = 0;
+    s_armed    = true;
 }
 
-/* ======================= 10ms 任务：采样 + 状态机 ======================= */
+/* 10ms 任务：采样 + 状态机 */
 void Track_Task(void)
 {
     uint8_t width;
@@ -159,19 +162,22 @@ void Track_Task(void)
 
     switch (s_state)
     {
-    /* ---------------- 正常循迹 ---------------- */
+    /* 正常循迹 */
     case TRACK_NORMAL:
-        if (width == 0) {                   /* 没压到线 */
+        if (width == 0) {
             s_err      = (int16_t)(s_last_dir * 100);
             s_state    = TRACK_LOST;
             s_state_ms = Bsp_GetMs();
             break;
         }
 
-        /* 十字/8字：宽 >= 6；T 口：宽 3~5 且中心明显偏一侧 */
-        if ((width >= WIDTH_JUNCTION) ||
-            ((width >= WIDTH_SIDE) &&
-             ((center >= SIDE_EDGE) || (center <= -SIDE_EDGE)))) {
+        if (width <= WIDTH_LINE) {
+            s_armed = true;     // 已经是正常线宽，可以识别下一个路口了
+        }
+
+        if (s_armed &&
+            ((width >= WIDTH_JUNCTION) ||
+             ((width >= WIDTH_SIDE) && (center != 0)))) {
             if (++s_junc_cnt >= JUNC_CONFIRM) {
                 Enter_Junction();
             }
@@ -183,27 +189,27 @@ void Track_Task(void)
         s_last_dir = (s_err >= 0) ? 1 : -1;
         break;
 
-    /* ---------------- 路口：直行穿过 ---------------- */
+    /* 路口：直行穿过（等黑区变窄） */
     case TRACK_JUNCTION:
         s_junc_cnt = 0;
         s_err      = 0;
-        if (width <= WIDTH_LINE) {          /* 黑区变窄 = 出来了 */
+        if (width <= WIDTH_LINE) {
             s_state    = TRACK_NORMAL;
             s_state_ms = Bsp_GetMs();
         }
         break;
 
-    /* ---------------- 路口：开环转弯 ---------------- */
+    /* 路口：开环转弯 */
     case TRACK_TURNING:
         s_junc_cnt = 0;
         s_err      = (int16_t)(s_last_dir * 100);
         if ((Bsp_GetMs() - s_state_ms) >= TURN_MS) {
-            s_state    = TRACK_NORMAL;
+            s_state    = TRACK_JUNCTION;   // 转完先直行等离开横线，别马上再判路口
             s_state_ms = Bsp_GetMs();
         }
         break;
 
-    /* ---------------- 丢线 ---------------- */
+    /* 丢线 */
     case TRACK_LOST:
         s_junc_cnt = 0;
         s_err      = (int16_t)(s_last_dir * 100);
@@ -215,7 +221,7 @@ void Track_Task(void)
         }
         break;
 
-    /* ---------------- 停车 ---------------- */
+    /* 停车 */
     case TRACK_STOP:
     default:
         s_junc_cnt = 0;
@@ -224,7 +230,7 @@ void Track_Task(void)
     }
 }
 
-/* ======================= 对外读取 ======================= */
+/* 对外读取 */
 int16_t    Track_GetError(void)   { return s_err; }
 uint8_t    Track_GetRaw(void)     { return s_raw; }
 bool       Track_IsOnLine(void)   { return s_raw != 0; }

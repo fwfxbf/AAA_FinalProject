@@ -28,12 +28,10 @@ float LinePid_Update(LinePid_t *p, int16_t err, float dt_s)
         dt_s = 0.01f;
     }
 
-    /* I：偏差 × 时间，累加后限幅，防止积分饱和 */
     p->i_term += p->ki * (float)err * dt_s;
     if (p->i_term >  p->i_max) p->i_term =  p->i_max;
     if (p->i_term < -p->i_max) p->i_term = -p->i_max;
 
-    /* D：第一拍不算，否则 (err-0)/dt 会产生尖峰 */
     if (!p->started) {
         d = 0.0f;
         p->started = 1;
