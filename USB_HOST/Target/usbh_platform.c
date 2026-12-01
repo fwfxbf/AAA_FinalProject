@@ -47,6 +47,6 @@ void MX_DriverVbusFS(uint8_t state)
     data = GPIO_PIN_SET;
   }
   /* USER CODE END PREPARE_GPIO_DATA_VBUS_FS */
-  HAL_GPIO_WritePin(GPIOA,GPIO_PIN_1,(GPIO_PinState)data);
+  HAL_GPIO_WritePin(GPIOE,GPIO_PIN_8,(GPIO_PinState)data);
 }
 

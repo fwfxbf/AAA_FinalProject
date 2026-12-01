@@ -12,8 +12,8 @@
 
 static uint32_t s_state_ms;
 static uint32_t s_last_ms = 0;
-int16_t ly2vy;
-int16_t lx2vx;
+int16_t ly2vx;
+int16_t lx2vy;
 int16_t rx2w;
 TrackState s_trackstate;
 const char* TrackStateStr[] = {"NORMAL", "JUNCTION", "TURNING", "LOST", "STOP"};
@@ -44,9 +44,9 @@ void App_Loop(void)
   {
 
     const Padstate *p = Pad_Get();
-    ly2vy = p->ly / 320;
-    lx2vx = p->lx / 320;
-    rx2w  = p->rx / 1320;   /* 手柄数据转速度 */
+    ly2vx = p->ly / 320;
+    lx2vy = p->lx / -320;
+    rx2w  = p->rx / -1320;   /* 手柄数据转速度 */
 
 
     switch (mode)           /* 主逻辑 */
@@ -69,9 +69,9 @@ void App_Loop(void)
 
 
       case MODE_REMOTE:                  /* 遥控底盘 */
-        Chassis_SetVelocity(lx2vx, ly2vy, rx2w);
+        Chassis_SetVelocity(ly2vx, lx2vy, rx2w);
         Chassis_Task();
-        Bsp_Printf("[REMOTE] vx:%d vy:%d w:%d\r\n", lx2vx, ly2vy, rx2w);
+        Bsp_Printf("[REMOTE] vx:%d vy:%d w:%d\r\n", ly2vx, lx2vy, rx2w);
 
         break;
 

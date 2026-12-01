@@ -4,7 +4,7 @@
 #include "stdint.h"
 #include "main.h"
 
-void Bsp_TIM_INIT(void);   /* 初始化 TIM4 */
+void Bsp_TIM_INIT(void);   /* 初始化 TIM7 */
 
 uint32_t Bsp_GetMs(void);  /* 得到时间(ms) */
 

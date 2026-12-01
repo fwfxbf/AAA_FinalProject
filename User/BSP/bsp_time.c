@@ -5,7 +5,7 @@ volatile uint32_t system_ms = 0;
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-  if (htim->Instance == TIM4)
+  if (htim->Instance == TIM7)
   {
     system_ms++;
   }
@@ -13,7 +13,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 
 void Bsp_TIM_INIT(void)
 {
-  HAL_TIM_Base_Start_IT(&htim4);
+  HAL_TIM_Base_Start_IT(&htim7);
 }
 
 uint32_t Bsp_GetMs(void)
