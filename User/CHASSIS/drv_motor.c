@@ -88,7 +88,7 @@ void DrvMotor_Brake(MotorId_t id)
 {
      if (id < WHEEL_NUM)
       { 
-        Motor_WriteCcr(&s_hw[id].ch, 0U);
+        Motor_WriteCcr(&s_hw[id], MOTOR_PWM_PERIOD);
         Motor_WriteBrake(&s_hw[id]); 
         s_pwm[id] = 0;
      } 
@@ -97,7 +97,7 @@ void DrvMotor_Coast(MotorId_t id)
   { 
     if (id < WHEEL_NUM) 
     { 
-        Motor_WriteCcr(&s_hw[id].ch, 0U); 
+        Motor_WriteCcr(&s_hw[id], 0U); 
         Motor_WriteDir(&s_hw[id],0); 
         s_pwm[id] = 0; }
  }

@@ -2,9 +2,9 @@
 #include "usart.h"
 #include "main.h"
 #include <stdio.h>
-
-#define CHASSIS_L_MM         150.533  /* 轴距：前后轮中心距 */
-#define CHASSIS_W_MM         310.735  /* 轮距：左右轮中心距 */
+#include "chassis.h"
+#define CHASSIS_L_MM         150 /* 轴距：前后轮中心距 */
+#define CHASSIS_W_MM         310  /* 轮距：左右轮中心距 */
 #define CHASSIS_VMAX_MM_S    100   /* 千分比 1000 时轮面线速度 */
 #define CHASSIS_K_MM        ((CHASSIS_L_MM + CHASSIS_W_MM)/2)
 #define CHASSIS_SLEW_PER_TICK    60    /* 每 10ms 最多变化 60‰，0→600‰ 约 100ms */
@@ -22,20 +22,6 @@ static int16_t  s_wheel_mm_s[WHEEL_NUM];   /* 解算出来的轮面速度 */
 static uint32_t s_last_cmd_ms;
 static uint8_t  s_running;
 
-typedef enum {
-    CHASSIS_STOP = 0,      /* 停止（立即制动，不是滑行） */
-    CHASSIS_FWD,           /* 前进：朝车头 */
-    CHASSIS_BACK,          /* 后退 */
-    CHASSIS_LEFT,          /* 左平移：朝车左 */
-    CHASSIS_RIGHT,         /* 右平移 */
-    CHASSIS_TURN_LEFT,     /* 原地左转（逆时针） */
-    CHASSIS_TURN_RIGHT,    /* 原地右转（顺时针） */
-    CHASSIS_MOTION_NUM
-} Chassis_Motion_t;
-
-
-
-
 
 void Chassis_Init(void)
 {
@@ -51,8 +37,8 @@ void Chassis_SetVelocity(int16_t vx,int16_t vy,int16_t w)
     int32_t i;
 
     
-    if (w >  1800) w =  1800;
-    if (w < -1800) w = -1800;
+    if (w >  30) w =  30;
+    if (w < -30) w = -30;
 
     
     v_rot = ((int32_t)w * CHASSIS_K_MM * 1745) / 100000;   
