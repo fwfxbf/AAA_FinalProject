@@ -67,10 +67,10 @@ void Error_Handler(void);
 #define RL_IN2_GPIO_Port GPIOE
 #define RR_IN1_Pin GPIO_PIN_6
 #define RR_IN1_GPIO_Port GPIOE
-#define VBUS_Pin GPIO_PIN_1
-#define VBUS_GPIO_Port GPIOA
 #define RR_IN2_Pin GPIO_PIN_7
 #define RR_IN2_GPIO_Port GPIOE
+#define VBUS_Pin GPIO_PIN_8
+#define VBUS_GPIO_Port GPIOE
 #define FL_PWM_Pin GPIO_PIN_9
 #define FL_PWM_GPIO_Port GPIOE
 #define FR_PWM_Pin GPIO_PIN_11

@@ -39,14 +39,26 @@ AAA_FinalProject/
 
 ### 麦轮
 FL:Front-Left  FR:Front-Right  RL:Rear-Left  RR:Rear-Right\
-PE0(FL_IN1) 前左轮IN1    PE9(FL_PWM) 前左轮PWM\
-PE1(FL_IN2) 前左轮IN2\
-PE2(FR_IN1) 前右轮IN1    PE11(FR_PWM) 前右轮PWM\
-PE3(FR_IN1) 前右轮IN2\
-PE4(RL_IN1) 后左轮IN1    PE13(RL_PWM) 后左轮PWM\
-PE5(RL_IN1) 后左轮IN2\
-PE6(RR_IN1) 后右轮IN1    PE14(RR_PWM) 后右轮PWM\
-PE7(RR_IN1) 后右轮IN2
+###### 前左轮
+PE0(FL_IN1) IN1    PE9(FL_PWM) PWM\
+PE1(FL_IN2) IN2\
+PA6 编码器A相\
+PA7 编码器B相    TIM3
+##### 前右轮
+PE2(FR_IN1) IN1    PE11(FR_PWM) PWM\
+PE3(FR_IN2) IN2\
+PC6 编码器A相\
+PC7 编码器B相    TIM8
+##### 后左轮
+PE4(RL_IN1) IN1    PE13(RL_PWM) PWM\
+PE5(RL_IN2) IN2\
+PB6 编码器A相\
+PB7 编码器B相    TIM4
+##### 后右轮
+PE6(RR_IN1) IN1    PE14(RR_PWM) PWM\
+PE7(RR_IN2) IN2\
+PA0 编码器A相\
+PA1 编码器B相    TIM2
 ### 舵机
 PB8 I2C1_SCL\
 PB9 I2C1_SDA\
