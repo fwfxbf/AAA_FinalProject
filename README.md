@@ -38,23 +38,23 @@ AAA_FinalProject/
 ## 二.引脚分配(括号内为User Label)
 
 ### 麦轮
-FL:Front-Left  FR:Front-Right  RL:Rear-Left  RR:Rear-Right\
+FL:Front-Left  FR:Front-Right  RL:Rear-Left  RR:Rear-Right
 ###### 前左轮
 PE0(FL_IN1) IN1    PE9(FL_PWM) PWM\
 PE1(FL_IN2) IN2\
 PA6 编码器A相\
 PA7 编码器B相    TIM3
-##### 前右轮
+###### 前右轮
 PE2(FR_IN1) IN1    PE11(FR_PWM) PWM\
 PE3(FR_IN2) IN2\
 PC6 编码器A相\
 PC7 编码器B相    TIM8
-##### 后左轮
+###### 后左轮
 PE4(RL_IN1) IN1    PE13(RL_PWM) PWM\
 PE5(RL_IN2) IN2\
 PB6 编码器A相\
 PB7 编码器B相    TIM4
-##### 后右轮
+###### 后右轮
 PE6(RR_IN1) IN1    PE14(RR_PWM) PWM\
 PE7(RR_IN2) IN2\
 PA0 编码器A相\
