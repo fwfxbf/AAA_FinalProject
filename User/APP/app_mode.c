@@ -6,7 +6,7 @@
 #include "main.h"
 
 /* 当前模式 */
-static AppMode current_mode = MODE_IDLE;
+static volatile AppMode current_mode = MODE_IDLE;
 
 /* 初始化 */
 void App_Mode_Init(void)
@@ -35,17 +35,11 @@ static void App_Mode_Set(AppMode new_mode)
   
   switch (current_mode)
   {
-    case MODE_IDLE:
-      Bsp_Printf("[MODE] 停止\r\n");
-      break;
-    case MODE_TRACK:
-      Bsp_Printf("[MODE] 循迹\r\n");
-      break;
-    case MODE_REMOTE:
-      Bsp_Printf("[MODE] 遥控底盘\r\n");
-      break;
-    case MODE_ARM:
-      Bsp_Printf("[MODE] 遥控机械臂\r\n");
+    case MODE_IDLE:   Bsp_Printf("[MODE] 停止\r\n");       break;
+    case MODE_TRACK:  Bsp_Printf("[MODE] 循迹\r\n");       break;
+    case MODE_REMOTE: Bsp_Printf("[MODE] 遥控底盘\r\n");   break;
+    case MODE_ARM:    Bsp_Printf("[MODE] 遥控机械臂\r\n"); break;
+    default:                                              break;
   }
 }
 

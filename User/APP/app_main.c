@@ -6,22 +6,27 @@
 #include "bsp_i2c.h"
 #include "chassis.h"
 #include "track.h"
+#include "line_pid.h"
 #include "arm.h"
 #include "pad.h"
+#define TRACK_BASE_VX   80
+#define TRACK_W_MAX     25
 
 
+static AppMode mode = MODE_IDLE;
+static LinePid_t s_track_pid;
 static uint32_t s_state_ms;
 static uint32_t s_last_ms = 0;
-int16_t ly2vx;
-int16_t lx2vy;
-int16_t rx2w;
-TrackState s_trackstate;
+static uint32_t s_last_log_ms = 0;
+static int16_t ly2vx;
+static int16_t lx2vy;
+static int16_t rx2w;
+static TrackState s_trackstate;
 const char* TrackStateStr[] = {"NORMAL", "JUNCTION", "TURNING", "LOST", "STOP"};
-uint8_t s_sensor_online;
-int16_t s_err;
+static uint8_t s_sensor_online;
+static int16_t s_err;
 
 
-AppMode mode = MODE_IDLE;
 
 void App_Init(void)
 {
@@ -31,6 +36,7 @@ void App_Init(void)
 
   Chassis_Init();
   Track_Init();
+  LinePid_Init(&s_track_pid, 0.35f, 0.0f, 0.8f, (float)TRACK_W_MAX);
   App_Mode_Init();
 }
 
@@ -40,13 +46,13 @@ void App_Loop(void)
   mode = App_Mode_Get();
   s_state_ms = Bsp_GetMs();
 
-  if (s_state_ms - s_last_ms >= 10)
+  if (s_state_ms - s_last_ms >= 10U)
   {
 
     const Padstate *p = Pad_Get();
-    ly2vx = p->ly / 320;
-    lx2vy = p->lx / -320;
-    rx2w  = p->rx / -1320;   /* 手柄数据转速度 */
+    ly2vx = p->ly / 320U;
+    lx2vy = p->lx / -320U;
+    rx2w  = p->rx / -1320U;   /* 手柄数据转速度 */
 
 
     switch (mode)           /* 主逻辑 */
@@ -64,21 +70,39 @@ void App_Loop(void)
         s_err = Track_GetError();
         s_sensor_online = Track_IsOnLine();
 
-        Bsp_Printf("[TRACK] state:%s online:%d error:%d\r\n", TrackStateStr[s_trackstate], s_sensor_online, s_err);
+        if (Track_NeedStop())/* 丢线超时：Track 状态机已进入 STOP，底盘跟随停车 */
+        {
+          Chassis_Stop();
+          LinePid_Reset(&s_track_pid);
+        }
+        else/* 误差 → PID → 角速度修正；前进速度恒定 */
+        {
+          float w = LinePid_Update(&s_track_pid, s_err, 0.01f);
+          Chassis_SetVelocity(TRACK_BASE_VX, 0, (int16_t)w);
+          Chassis_Task();
+        }
+        
+        if (s_state_ms - s_last_log_ms >= 200U)
+        {
+          Bsp_Printf("[TRACK] state:%s online:%d error:%d\r\n", TrackStateStr[s_trackstate], s_sensor_online, s_err);
+          s_last_log_ms = s_state_ms;
+        }
         break;
 
 
       case MODE_REMOTE:                  /* 遥控底盘 */
         Chassis_SetVelocity(ly2vx, lx2vy, rx2w);
         Chassis_Task();
-        Bsp_Printf("[REMOTE] vx:%d vy:%d w:%d\r\n", ly2vx, lx2vy, rx2w);
-
+        if (s_state_ms - s_last_log_ms >= 200U)
+        {
+          Bsp_Printf("[REMOTE] vx:%d vy:%d w:%d\r\n", ly2vx, lx2vy, rx2w);
+          s_last_log_ms = s_state_ms;
+        }
         break;
 
 
       case MODE_ARM:                     /* 遥控机械臂 */
         Bsp_Printf("[ARM] ");
-
       break;
     }
     s_last_ms = s_state_ms;
