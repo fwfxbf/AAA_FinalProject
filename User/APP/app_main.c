@@ -9,8 +9,9 @@
 #include "line_pid.h"
 #include "arm.h"
 #include "pad.h"
-#define TRACK_BASE_VX   80
-#define TRACK_W_MAX     25
+#define TRACK_BASE_VX   60
+#define TRACK_W_MAX     10
+#define TRACK_W2VY      5.8
 
 
 static AppMode mode = MODE_IDLE;
@@ -21,6 +22,7 @@ static uint32_t s_last_log_ms = 0;
 static int16_t ly2vx;
 static int16_t lx2vy;
 static int16_t rx2w;
+static int16_t line_vy;
 static TrackState s_trackstate;
 const char* TrackStateStr[] = {"NORMAL", "JUNCTION", "TURNING", "LOST", "STOP"};
 static uint8_t s_sensor_online;
@@ -50,9 +52,9 @@ void App_Loop(void)
   {
 
     const Padstate *p = Pad_Get();
-    ly2vx = p->ly / 320U;
-    lx2vy = p->lx / -320U;
-    rx2w  = p->rx / -1320U;   /* 手柄数据转速度 */
+    ly2vx = p->ly / 320;
+    lx2vy = p->lx / -320;
+    rx2w  = p->rx / -1320;   /* 手柄数据转速度 */
 
 
     switch (mode)           /* 主逻辑 */
@@ -75,10 +77,13 @@ void App_Loop(void)
           Chassis_Stop();
           LinePid_Reset(&s_track_pid);
         }
+
         else/* 误差 → PID → 角速度修正；前进速度恒定 */
         {
-          float w = LinePid_Update(&s_track_pid, s_err, 0.01f);
-          Chassis_SetVelocity(TRACK_BASE_VX, 0, (int16_t)w);
+          float w = -LinePid_Update(&s_track_pid, s_err, 0.01f);
+          if (s_trackstate == TRACK_NORMAL)  line_vy = TRACK_W2VY * w;
+          else  line_vy = 0;
+          Chassis_SetVelocity(TRACK_BASE_VX, line_vy, (int16_t)w);
           Chassis_Task();
         }
         
@@ -102,7 +107,11 @@ void App_Loop(void)
 
 
       case MODE_ARM:                     /* 遥控机械臂 */
-        Bsp_Printf("[ARM] ");
+        if (s_state_ms - s_last_log_ms >= 200U)
+        {
+          Bsp_Printf("[ARM] ");
+          s_last_log_ms = s_state_ms;
+        }
       break;
     }
     s_last_ms = s_state_ms;
