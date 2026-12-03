@@ -9,9 +9,12 @@
 #include "line_pid.h"
 #include "arm.h"
 #include "pad.h"
+#define KP              0.09f
+#define KI              0.0f
+#define KD              0.9f
 #define TRACK_BASE_VX   60
-#define TRACK_W_MAX     10
-#define TRACK_W2VY      5.8
+#define TRACK_W_MAX     6
+#define TRACK_W2VY      4
 
 
 static AppMode mode = MODE_IDLE;
@@ -38,7 +41,7 @@ void App_Init(void)
 
   Chassis_Init();
   Track_Init();
-  LinePid_Init(&s_track_pid, 0.35f, 0.0f, 0.8f, (float)TRACK_W_MAX);
+  LinePid_Init(&s_track_pid, KP, KI, KD, (float)TRACK_W_MAX);
   App_Mode_Init();
 }
 
@@ -52,9 +55,9 @@ void App_Loop(void)
   {
 
     const Padstate *p = Pad_Get();
-    ly2vx = p->ly / 320;
-    lx2vy = p->lx / -320;
-    rx2w  = p->rx / -1320;   /* 手柄数据转速度 */
+    ly2vx = p->ly / 300;
+    lx2vy = p->lx / -300;
+    rx2w  = p->rx / -1400;   /* 手柄数据转速度 */
 
 
     switch (mode)           /* 主逻辑 */
@@ -78,7 +81,7 @@ void App_Loop(void)
           LinePid_Reset(&s_track_pid);
         }
 
-        else/* 误差 → PID → 角速度修正；前进速度恒定 */
+        else/* 误差 → PID → 角速度与水平方向速度共同修正；前进速度恒定 */
         {
           float w = -LinePid_Update(&s_track_pid, s_err, 0.01f);
           if (s_trackstate == TRACK_NORMAL)  line_vy = TRACK_W2VY * w;
@@ -107,6 +110,7 @@ void App_Loop(void)
 
 
       case MODE_ARM:                     /* 遥控机械臂 */
+
         if (s_state_ms - s_last_log_ms >= 200U)
         {
           Bsp_Printf("[ARM] ");
