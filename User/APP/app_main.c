@@ -28,7 +28,7 @@ static int16_t rx2w;
 static int16_t line_vy;
 static TrackState s_trackstate;
 const char* TrackStateStr[] = {"NORMAL", "JUNCTION", "TURNING", "LOST", "STOP"};
-static uint8_t s_sensor_online;
+static bool s_sensor_online;
 static int16_t s_err;
 
 
@@ -62,12 +62,13 @@ void App_Loop(void)
 
     switch (mode)           /* 主逻辑 */
     {
-      case MODE_IDLE:                    /* 停止 */
+      case MODE_IDLE:                                                      /* 停止 */
         Chassis_Stop();
         break;
 
 
-      case MODE_TRACK:                   /* 循迹 */
+
+      case MODE_TRACK:                                                     /* 循迹 */
         Track_Task();
 
         s_trackstate = Track_GetState();
@@ -98,7 +99,8 @@ void App_Loop(void)
         break;
 
 
-      case MODE_REMOTE:                  /* 遥控底盘 */
+
+      case MODE_REMOTE:                                                    /* 遥控底盘 */
         Chassis_SetVelocity(ly2vx, lx2vy, rx2w);
         Chassis_Task();
         if (s_state_ms - s_last_log_ms >= 200U)
@@ -109,14 +111,15 @@ void App_Loop(void)
         break;
 
 
-      case MODE_ARM:                     /* 遥控机械臂 */
+
+      case MODE_ARM:                                                       /* 遥控机械臂 */
 
         if (s_state_ms - s_last_log_ms >= 200U)
         {
           Bsp_Printf("[ARM] ");
           s_last_log_ms = s_state_ms;
         }
-      break;
+        break;
     }
     s_last_ms = s_state_ms;
   }
