@@ -11,12 +11,12 @@
 #include "line_pid.h"
 #include "arm.h"
 #include "pad.h"
-#define KP              0.03f
+#define KP              0.085f
 #define KI              0.0f
-#define KD              1.5f
+#define KD              1.4f
 #define TRACK_BASE_VX   58
-#define TRACK_TURN_VX   5
-#define TRACK_W_MAX     20
+#define TRACK_TURN_VX   1
+#define TRACK_W_MAX     25
 #define TRACK_W2VY      0
 
 
@@ -75,9 +75,10 @@ void App_Loop(void)
       case MODE_TRACK:                                                     /* 循迹 */
         Track_Task();
 
+        s_err = Track_GetError();
+        int16_t w;
         s_trackstate = Track_GetState();
         // int8_t s_raw = Track_GetRaw();
-        s_err = Track_GetError();
         s_sensor_online = Track_IsOnLine();
 
         if (Track_NeedStop())/* 丢线超时：Track 状态机已进入 STOP，底盘跟随停车 */
@@ -88,8 +89,8 @@ void App_Loop(void)
 
         else/* 误差 → PID → 角速度与水平方向速度共同修正；前进速度恒定 */
         {
-          int16_t w = -(int16_t)LinePid_Update(&s_track_pid, s_err, 0.01f);
-          //w = Fwfx(-(int16_t)LinePid_Update(&s_track_pid, s_err, 0.01f), 0, TRACK_W_MAX, 4, TRACK_W_MAX);
+          w = -(int16_t)LinePid_Update(&s_track_pid, s_err, 0.01f);
+          //w = Fwfx(-(int16_t)LinePid_Update(&s_track_pid, s_err, 0.01f), 0, 100 * KP, 13, TRACK_W_MAX);
           if (s_trackstate == TRACK_NORMAL)
           {
             line_vx = TRACK_BASE_VX;
@@ -101,7 +102,10 @@ void App_Loop(void)
           {
             line_vx = TRACK_TURN_VX;
             line_vy = 0;
-            //w = Fwfx(-(int16_t)LinePid_Update(&s_track_pid, s_err, 0.01f), 0, TRACK_W_MAX, 14, TRACK_W_MAX);
+            if (w > 0)  w = 16;
+            else if (w == 0) w = 0;
+            else        w = -16;
+            //w = Fwfx(-(int16_t)LinePid_Update(&s_track_pid, s_err, 0.01f), 0, 100 * KP, 13, 20);
           }
           Chassis_SetVelocity(line_vx, line_vy, w);
           Chassis_Task();
@@ -109,7 +113,7 @@ void App_Loop(void)
         
         if (s_state_ms - s_last_log_ms >= 200U)
         {
-          Bsp_Printf("[TRACK] state:%s online:%d error:%d\r\n", TrackStateStr[s_trackstate], s_sensor_online, s_err);
+          Bsp_Printf("[TRACK] state:%s online:%d error:%d w:%d\r\n", TrackStateStr[s_trackstate], s_sensor_online, s_err, w);
           s_last_log_ms = s_state_ms;
         }
         break;
