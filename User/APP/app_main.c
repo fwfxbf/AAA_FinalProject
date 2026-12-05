@@ -1,5 +1,7 @@
 #include "app_main.h"
 
+#include <math.h>
+#include <stdlib.h>
 #include "app_mode.h"
 #include "bsp_time.h"
 #include "bsp_uart.h"
@@ -9,12 +11,13 @@
 #include "line_pid.h"
 #include "arm.h"
 #include "pad.h"
-#define KP              0.09f
+#define KP              0.03f
 #define KI              0.0f
-#define KD              0.9f
-#define TRACK_BASE_VX   60
-#define TRACK_W_MAX     6
-#define TRACK_W2VY      4
+#define KD              1.5f
+#define TRACK_BASE_VX   58
+#define TRACK_TURN_VX   5
+#define TRACK_W_MAX     20
+#define TRACK_W2VY      0
 
 
 static AppMode mode = MODE_IDLE;
@@ -25,6 +28,7 @@ static uint32_t s_last_log_ms = 0;
 static int16_t ly2vx;
 static int16_t lx2vy;
 static int16_t rx2w;
+static int16_t line_vx;
 static int16_t line_vy;
 static TrackState s_trackstate;
 const char* TrackStateStr[] = {"NORMAL", "JUNCTION", "TURNING", "LOST", "STOP"};
@@ -84,10 +88,22 @@ void App_Loop(void)
 
         else/* 误差 → PID → 角速度与水平方向速度共同修正；前进速度恒定 */
         {
-          float w = -LinePid_Update(&s_track_pid, s_err, 0.01f);
-          if (s_trackstate == TRACK_NORMAL)  line_vy = TRACK_W2VY * w;
-          else  line_vy = 0;
-          Chassis_SetVelocity(TRACK_BASE_VX, line_vy, (int16_t)w);
+          int16_t w = -(int16_t)LinePid_Update(&s_track_pid, s_err, 0.01f);
+          //w = Fwfx(-(int16_t)LinePid_Update(&s_track_pid, s_err, 0.01f), 0, TRACK_W_MAX, 4, TRACK_W_MAX);
+          if (s_trackstate == TRACK_NORMAL)
+          {
+            line_vx = TRACK_BASE_VX;
+            line_vy = TRACK_W2VY * w;
+            if (abs(w) > 14)
+              line_vx = TRACK_TURN_VX;
+          }
+          else
+          {
+            line_vx = TRACK_TURN_VX;
+            line_vy = 0;
+            //w = Fwfx(-(int16_t)LinePid_Update(&s_track_pid, s_err, 0.01f), 0, TRACK_W_MAX, 14, TRACK_W_MAX);
+          }
+          Chassis_SetVelocity(line_vx, line_vy, w);
           Chassis_Task();
         }
         
@@ -123,4 +139,19 @@ void App_Loop(void)
     }
     s_last_ms = s_state_ms;
   }
+}
+
+
+int16_t Fwfx(int16_t raw_data, int16_t in_min, int16_t in_max, int16_t out_min, int16_t out_max)
+{
+  int8_t fx_flag;
+  if (raw_data >= 0)  fx_flag = 1;
+  else
+  {
+    fx_flag = -1;
+    raw_data = -raw_data;
+  }
+  int16_t in2out = (out_max - out_min) / (in_max - in_min);
+  int16_t out_data = fx_flag * (out_min + (in2out * (raw_data - in_min)));
+  return out_data;
 }
