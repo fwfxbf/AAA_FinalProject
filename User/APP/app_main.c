@@ -11,9 +11,9 @@
 #include "line_pid.h"
 #include "arm.h"
 #include "pad.h"
-#define KP              0.085f
+#define KP              0.06f
 #define KI              0.0f
-#define KD              1.4f
+#define KD              0.5f
 #define TRACK_BASE_VX   58
 #define TRACK_TURN_VX   1
 #define TRACK_W_MAX     25
@@ -21,6 +21,7 @@
 
 
 static AppMode mode = MODE_IDLE;
+static AppMode last_mode = MODE_IDLE;
 static LinePid_t s_track_pid;
 static uint32_t s_state_ms;
 static uint32_t s_last_ms = 0;
@@ -62,6 +63,9 @@ void App_Loop(void)
     ly2vx = p->ly / 300;
     lx2vy = p->lx / -300;
     rx2w  = p->rx / -1400;   /* 手柄数据转速度 */
+
+    if (mode == MODE_TRACK && last_mode != MODE_TRACK)  Track_Init();
+    last_mode = mode;
 
 
     switch (mode)           /* 主逻辑 */
