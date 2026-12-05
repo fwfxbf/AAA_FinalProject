@@ -14,7 +14,7 @@
 #define KP              0.06f
 #define KI              0.0f
 #define KD              0.5f
-#define TRACK_BASE_VX   58
+#define TRACK_BASE_VX   64
 #define TRACK_TURN_VX   1
 #define TRACK_W_MAX     25
 #define TRACK_W2VY      0

@@ -1,12 +1,16 @@
 #include "app_mode.h"
 
+#include "gpio.h"
 #include "bsp_uart.h"
+#include "bsp_time.h"
 #include "pad.h"
 #include "chassis.h"
 #include "main.h"
 
 /* 当前模式 */
 static volatile AppMode current_mode = MODE_IDLE;
+static volatile uint32_t key_tick = 0;
+static volatile uint8_t key_flag;
 
 /* 初始化 */
 void App_Mode_Init(void)
@@ -76,6 +80,15 @@ void App_Mode_Update(void)
   {
     App_Mode_Set(MODE_ARM);
   }
+
+  if (key_flag && (Bsp_GetMs() >= 100))
+  {
+    key_flag = 0;
+    if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_SET)
+    {
+      App_Mode_Set(MODE_IDLE);
+    }
+  }
 }
 
 
@@ -83,6 +96,7 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_PIN)
 {
   if (GPIO_PIN == ESTOP_Pin)
   {
-    App_Mode_Set(MODE_IDLE);
+    key_tick = Bsp_GetMs();
+    key_flag = 1;
   }
 }
