@@ -41,20 +41,14 @@ static uint8_t    s_plan_idx;
 static uint8_t    s_fail;       // I2C 连续失败次数
 static bool       s_armed;      // 已经看到过正常线，才允许识别下一个路口
 
-//采样（非阻塞，两拍一次）
+//采样（非阻塞，一拍一次：先取上一次的数据，再发起下一次请求）
 static void Track_Sample(void)
 {
     uint8_t reg = TRACK_REG;
     uint8_t d;
 
-    if (!s_wait) {
-        if (Bsp_I2c_Write(BSP_I2C2, TRACK_ADDR, &reg, 1)) {
-            s_wait = true;
-        } else if (++s_fail >= I2C_FAIL_MAX) {
-            s_raw  = 0;                 // 通信挂了，当作丢线
-            s_fail = I2C_FAIL_MAX;
-        }
-    } else {
+    /* ① 取回 10ms 前请求的数据 */
+    if (s_wait) {
         if (Bsp_I2c_Read(BSP_I2C2, TRACK_ADDR, &d, 1)) {
 #if TRACK_ACTIVE_LOW
             s_raw  = (uint8_t)(~d);
@@ -63,10 +57,20 @@ static void Track_Sample(void)
 #endif
             s_fail = 0;
         } else if (++s_fail >= I2C_FAIL_MAX) {
+            s_raw  = 0;                 // 通信挂了，当作丢线
+            s_fail = I2C_FAIL_MAX;
+        }
+    }
+
+    /* ② 立刻发起下一次请求，10ms 后的下一拍来取 */
+    if (Bsp_I2c_Write(BSP_I2C2, TRACK_ADDR, &reg, 1)) {
+        s_wait = true;
+    } else {
+        s_wait = false;
+        if (++s_fail >= I2C_FAIL_MAX) {
             s_raw  = 0;
             s_fail = I2C_FAIL_MAX;
         }
-        s_wait = false;
     }
 }
 
