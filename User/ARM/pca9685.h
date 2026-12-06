@@ -4,7 +4,7 @@
 #include "main.h"
 
 #define PCA9685_ADDR      0x40
-#define PCA9685_ADDR8     ((uint16_t)(PCA9685_ADDR << 1))
+#define PCA9685_ADDR8     ((uint16_t)(PCA9685_ADDR << 1))   /* 保留给旧代码，新代码用 Bsp_I2c_*（7 位地址） */
 
 #define PCA9685_MODE1     0x00
 #define PCA9685_MODE2     0x01
@@ -14,8 +14,8 @@
 
 #define PCA9685_MODE1_RESTART  0x80
 #define PCA9685_MODE1_EXTCLK   0x40
-#define PCA9685_MODE1_AI       0x20  
-#define PCA9685_MODE1_SLEEP    0x10  
+#define PCA9685_MODE1_AI       0x20
+#define PCA9685_MODE1_SLEEP    0x10
 #define PCA9685_MODE1_ALLCALL  0x01
 
 #define SERVO_FREQ        50

@@ -1,17 +1,26 @@
 #include "pca9685.h"
+#include "bsp_i2c.h"
+#include "bsp_uart.h"
 
-static I2C_HandleTypeDef *s_hi2c = 0;
+/* 所有寄存器访问都走 bsp_i2c 封装：
+ *   - 失败自动计数（Bsp_I2c_ErrorCount(BSP_I2C1)）
+ *   - HAL 超时卡 BUSY 时自动 DeInit+Init
+ *   - 总线被拉死时可在主循环调 Bsp_I2c_BusRecover(BSP_I2C1)
+ * 阻塞式，只能在主循环上下文调用。 */
+
+static HAL_StatusTypeDef st_of(bool ok)
+{
+    return ok ? HAL_OK : HAL_ERROR;
+}
 
 static HAL_StatusTypeDef PCA9685_WriteByte(uint8_t reg, uint8_t val)
 {
-    return HAL_I2C_Mem_Write(s_hi2c, PCA9685_ADDR8, reg, I2C_MEMADD_SIZE_8BIT,
-                             &val, 1, 100);
+    return st_of(Bsp_I2c_MemWrite(BSP_I2C1, PCA9685_ADDR, reg, &val, 1U));
 }
 
 static HAL_StatusTypeDef PCA9685_ReadByte(uint8_t reg, uint8_t *val)
 {
-    return HAL_I2C_Mem_Read(s_hi2c, PCA9685_ADDR8, reg, I2C_MEMADD_SIZE_8BIT,
-                            val, 1, 100);
+    return st_of(Bsp_I2c_MemRead(BSP_I2C1, PCA9685_ADDR, reg, val, 1U));
 }
 
 HAL_StatusTypeDef PCA9685_Init(I2C_HandleTypeDef *hi2c)
@@ -19,9 +28,9 @@ HAL_StatusTypeDef PCA9685_Init(I2C_HandleTypeDef *hi2c)
     HAL_StatusTypeDef st;
     uint8_t prescale;
     uint8_t mode1;
+    uint8_t chk;
 
-    if (hi2c == 0) return HAL_ERROR;
-    s_hi2c = hi2c;
+    (void)hi2c;   /* 总线由 bsp_i2c 固定为 I2C1，保留形参兼容旧接口 */
 
     prescale = (uint8_t)(25000000.0f / (4096.0f * SERVO_FREQ) - 1.0f + 0.5f);
 
@@ -39,10 +48,14 @@ HAL_StatusTypeDef PCA9685_Init(I2C_HandleTypeDef *hi2c)
 
     st = PCA9685_WriteByte(PCA9685_MODE1, PCA9685_MODE1_AI | PCA9685_MODE1_ALLCALL);
     if (st != HAL_OK) return st;
-    HAL_Delay(5);  
+    HAL_Delay(5);
 
     mode1 = PCA9685_MODE1_RESTART | PCA9685_MODE1_AI | PCA9685_MODE1_ALLCALL;
     st = PCA9685_WriteByte(PCA9685_MODE1, mode1);
+    if (st != HAL_OK) return st;
+
+    /* 回读校验：I2C1 上真的有一颗 PCA9685 在应答 */
+    st = PCA9685_ReadByte(PCA9685_MODE1, &chk);
     if (st != HAL_OK) return st;
 
     st = PCA9685_WriteByte(PCA9685_MODE2, 0x04);
@@ -59,7 +72,6 @@ HAL_StatusTypeDef PCA9685_SetPWM(uint8_t channel, uint16_t on, uint16_t off)
 {
     uint8_t buf[4];
 
-    if (s_hi2c == 0)   return HAL_ERROR;   
     if (channel > 15)  return HAL_ERROR;
     if (on  > 0x0FFF)  on  = 0x0FFF;
     if (off > 0x0FFF)  off = 0x0FFF;
@@ -70,10 +82,9 @@ HAL_StatusTypeDef PCA9685_SetPWM(uint8_t channel, uint16_t on, uint16_t off)
     buf[2] = (uint8_t)(off & 0xFF);
     buf[3] = (uint8_t)(off >> 8);
 
-    return HAL_I2C_Mem_Write(s_hi2c, PCA9685_ADDR8, reg, I2C_MEMADD_SIZE_8BIT,buf, 4, 100);
+    return st_of(Bsp_I2c_MemWrite(BSP_I2C1, PCA9685_ADDR, reg, buf, 4U));
 }
 
-/*这是测试，标一下*/
 HAL_StatusTypeDef PCA9685_SetServoAngle(uint8_t channel, uint8_t angle)
 {
     if (angle > 180) angle = 180;

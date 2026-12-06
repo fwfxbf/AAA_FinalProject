@@ -140,9 +140,12 @@ void App_Loop(void)
       case MODE_ARM:                                                       /* 遥控机械臂 */
         Arm_ApplyPad(p);
         Arm_Tick();
-        if (s_state_ms - s_last_log_ms >= 200U)
+        if (s_state_ms - s_last_log_ms >= 500U)
         {
-          Bsp_Printf("[ARM] \r\n");
+          Bsp_Printf("[ARM] base:%d sh:%d el:%d wp:%d wr:%d grip:%d i2c_err:%u\r\n",
+                     Arm_GetJoint(J_BASE), Arm_GetJoint(J_SHOULDER), Arm_GetJoint(J_ELBOW),
+                     Arm_GetJoint(J_WRIST_P), Arm_GetJoint(J_WRIST_R), Arm_GetJoint(J_GRIPPER),
+                     (unsigned)Bsp_I2c_ErrorCount(BSP_I2C1));
           s_last_log_ms = s_state_ms;
         }
         break;
