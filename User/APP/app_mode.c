@@ -4,7 +4,9 @@
 #include "bsp_uart.h"
 #include "bsp_time.h"
 #include "pad.h"
+#include "track.h"
 #include "chassis.h"
+#include "arm.h"
 #include "main.h"
 
 /* 当前模式 */
@@ -34,6 +36,8 @@ static void App_Mode_Set(AppMode new_mode)
 
   /* 切换模式前先停止底盘 */
   Chassis_Stop();
+  Track_Init();
+  Arm_Stop();
 
   current_mode = new_mode;
   
@@ -60,6 +64,10 @@ void App_Mode_Update(void)
     {
       App_Mode_Set(MODE_IDLE);
     }
+    else if (current_mode == MODE_ARM)
+    {
+      Arm_Stop();
+    }
     return;
   }
 
@@ -81,7 +89,7 @@ void App_Mode_Update(void)
     App_Mode_Set(MODE_ARM);
   }
 
-  if (key_flag && (Bsp_GetMs() >= 100))
+  if (key_flag && (Bsp_GetMs() - key_tick >= 100U))
   {
     key_flag = 0;
     if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_SET)

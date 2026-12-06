@@ -46,6 +46,7 @@ void App_Init(void)
 
   Chassis_Init();
   Track_Init();
+  Arm_Init();
   LinePid_Init(&s_track_pid, KP, KI, KD, (float)TRACK_W_MAX);
   App_Mode_Init();
 }
@@ -80,7 +81,7 @@ void App_Loop(void)
         Track_Task();
 
         s_err = Track_GetError();
-        int16_t w;
+        int16_t w = 0;
         s_trackstate = Track_GetState();
         // int8_t s_raw = Track_GetRaw();
         s_sensor_online = Track_IsOnLine();
@@ -112,8 +113,8 @@ void App_Loop(void)
             //w = Fwfx(-(int16_t)LinePid_Update(&s_track_pid, s_err, 0.01f), 0, 100 * KP, 13, 20);
           }
           Chassis_SetVelocity(line_vx, line_vy, w);
-          Chassis_Task();
         }
+        Chassis_Task();
         
         if (s_state_ms - s_last_log_ms >= 200U)
         {
@@ -137,10 +138,11 @@ void App_Loop(void)
 
 
       case MODE_ARM:                                                       /* 遥控机械臂 */
-
+        Arm_ApplyPad(p);
+        Arm_Tick();
         if (s_state_ms - s_last_log_ms >= 200U)
         {
-          Bsp_Printf("[ARM] ");
+          Bsp_Printf("[ARM] \r\n");
           s_last_log_ms = s_state_ms;
         }
         break;

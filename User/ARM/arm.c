@@ -1,9 +1,12 @@
 #include "arm.h"
+#include "i2c.h"
 #include "pca9685.h"
 #include "bsp_time.h"
 #include "bsp_uart.h"   
 
 #define ARM_I2C_HANDLE   (&hi2c1)
+
+/* ================== 关节配置 ================== */
 
 typedef struct {
     uint8_t  channel;
@@ -28,6 +31,8 @@ static const JointCfg s_joint[ARM_JOINTS] = {
 
 static const int16_t s_home[ARM_JOINTS] = { 0, 30, -60, 0, 0, 0 };
 
+/* ================== 运行时状态 ================== */
+
 typedef struct {
     int16_t  cur;          
     int16_t  from;
@@ -40,6 +45,18 @@ typedef struct {
 static JointState s_js[ARM_JOINTS];
 static uint32_t   s_last_ms     = 0;
 static uint8_t    s_initialized = 0;
+
+/* 摇杆目标缓存：单位 0.01°（deg × 100）。
+ * 用 32 位整数 + 0.01° 单位，避免 "rate * dt / 1000" 整数除法吃掉增量。 */
+static int32_t    s_target_cd[ARM_JOINTS];
+
+/* 手柄运行时状态（提前定义，供 Arm_Init 使用） */
+static uint32_t   s_last_buttons = 0;
+static uint32_t   s_pad_last_ms  = 0;
+static uint8_t    s_grip_idle    = 1;
+static int32_t    s_rate_acc[ARM_JOINTS];   /* 0.01° 增量累加器 */
+
+/* ================== 动作组 ================== */
 
 typedef struct {
     const int16_t pose[ARM_JOINTS];
@@ -76,6 +93,8 @@ static const ActionDef s_actions[ARM_ACTION_COUNT] = {
 static const ActionDef *s_playing   = 0;
 static uint8_t          s_play_step = 0;
 static uint16_t         s_play_elapsed = 0;
+
+/* ================== 内部辅助 ================== */
 
 static int16_t clamp_i16(int16_t v, int16_t lo, int16_t hi)
 {
@@ -136,6 +155,10 @@ static void Arm_StartJoint(uint8_t idx, int16_t deg, uint16_t ms)
         return;
     }
 
+    /* 非连续关节：deg 是绝对角度目标，同步到摇杆缓存，
+     * 保证 MoveTo / PlayAction / MoveJoint 之后摇杆下一下从正确位置开始。 */
+    s_target_cd[idx] = (int32_t)deg * 100;
+
     if (ms == 0 || deg == st->from) {
         st->cur         = deg;
         st->active      = 0;
@@ -158,7 +181,15 @@ static uint8_t Arm_AllSettled(void)
     return 1;
 }
 
-/*下面是接口*/
+/* 摇杆目标缓存同步到当前关节角度 */
+static void Arm_SyncTargetCache(void)
+{
+    for (uint8_t i = 0; i < ARM_JOINTS; i++) {
+        s_target_cd[i] = (int32_t)s_js[i].cur * 100;
+    }
+}
+
+/* ================== 对外接口 ================== */
 
 void Arm_Init(void)
 {
@@ -169,16 +200,25 @@ void Arm_Init(void)
 
     for (uint8_t i = 0; i < ARM_JOINTS; i++) {
         s_js[i].cur        = s_home[i];
+        s_js[i].from       = s_home[i];
+        s_js[i].to         = s_home[i];
         s_js[i].active     = 0;
         s_js[i].elapsed_ms = 0;
         s_js[i].total_ms   = 0;
         Arm_WriteJoint(i, s_home[i]);
     }
 
+    Arm_SyncTargetCache();
+
     s_playing      = 0;
     s_play_step    = 0;
     s_play_elapsed = 0;
     s_last_ms      = Bsp_GetMs();
+    s_pad_last_ms  = Bsp_GetMs();
+    s_last_buttons = 0;
+    s_grip_idle    = 1;
+    for (uint8_t i = 0; i < ARM_JOINTS; i++) s_rate_acc[i] = 0;
+
     s_initialized  = 1;
 
     Bsp_Printf("[ARM] 初始化完毕\r\n");
@@ -250,6 +290,7 @@ void Arm_Stop(void)
             Arm_WriteJoint(i, hold);
         }
     }
+    Arm_SyncTargetCache();
 }
 
 void Arm_Tick(void)
@@ -308,7 +349,7 @@ void Arm_Tick(void)
     }
 }
 
-/*手柄映射*/
+/* ================== 手柄映射 ================== */
 /* *   左摇杆 X / Y   -> J_BASE / J_SHOULDER   速度控制 */
 /*  右摇杆 X / Y   -> J_ELBOW / J_WRIST_P   速度控制    */
 /*   LB / RB        -> J_WRIST_R  步进 ∓10°             */
@@ -317,15 +358,11 @@ void Arm_Tick(void)
 /*   X              -> 急停（冻结所有关节）             */
 /*   DPAD、RS       -> 未占用，留给扩展                 */
 
-#define PAD_STICK_DEADZONE   3000      /* 摇杆死区，约 9% */
+#define PAD_STICK_DEADZONE   3000      /* 摇杆死区，约 9%（假设轴范围 ±32768） */
 #define PAD_STICK_RATE       60        /* 满偏速度 deg/s */
 #define PAD_GRIP_DEADZONE    20        /* 扳机死区，0~255 */
 #define PAD_GRIP_RATE        90        /* 扳机满偏对应的运转指令（±90） */
 #define PAD_WRIST_STEP       10        /* LB/RB 每次步进的度数 */
-
-static int16_t  s_target[ARM_JOINTS];
-static uint32_t s_last_buttons = 0;
-static uint8_t  s_grip_idle    = 0;   
 
 static int16_t Pad_AxisToRate(int16_t axis)
 {
@@ -337,55 +374,89 @@ void Arm_ApplyPad(const Padstate *pad)
 {
     if (!s_initialized || pad == 0) return;
 
-    uint32_t btn  = pad->buttons;
-    uint32_t rise = btn & ~s_last_buttons;  
+    uint32_t btn   = pad->buttons;
+    uint32_t rise  = btn & ~s_last_buttons;
     s_last_buttons = btn;
 
-    if (rise & PAD_X) {
-        Arm_Stop();
-        return;
-    }
-
+    if (rise & PAD_X) { Arm_Stop(); return; }
     if (rise & PAD_A) { Arm_PlayAction(ARM_ACTION_GRAB);    return; }
     if (rise & PAD_B) { Arm_PlayAction(ARM_ACTION_RELEASE); return; }
     if (rise & PAD_Y) { Arm_PlayAction(ARM_ACTION_HOME);    return; }
 
-    if (Arm_IsBusy()) return;
+    /* 只在动作组播放期间阻塞摇杆；
+     * 普通关节的插值（MoveJoint 的 30ms 之类）不阻塞，
+     * 摇杆直接覆盖当前值即可。*/
+    if (s_playing != 0) {
+        s_pad_last_ms = Bsp_GetMs();
+        return;
+    }
 
+    /* 计算本帧 dt */
+    uint32_t now = Bsp_GetMs();
+    uint32_t dt  = now - s_pad_last_ms;
+    s_pad_last_ms = now;
+    if (dt > 100U) dt = 100U;
+    if (dt == 0U)  dt = 1U;
+
+    /* ---------- 摇杆速度控制 4 个关节 ---------- */
     const int16_t axes[4] = { pad->lx, pad->ly, pad->rx, pad->ry };
     const ArmJoint js[4]  = { J_BASE, J_SHOULDER, J_ELBOW, J_WRIST_P };
 
     for (uint8_t k = 0; k < 4; k++) {
-        uint8_t idx = (uint8_t)js[k];
+        uint8_t idx  = (uint8_t)js[k];
         int16_t rate = Pad_AxisToRate(axes[k]);
 
         if (rate == 0) {
-            s_target[idx] = s_js[idx].cur;
+            s_rate_acc[idx] = 0;
             continue;
         }
 
-        int32_t next = (int32_t)s_target[idx] + ((int32_t)rate * 10) / 1000;
-        next = clamp_i16((int16_t)next, s_joint[idx].deg_min, s_joint[idx].deg_max);
+        /* rate(deg/s) × dt(ms) / 1000 × 100 = rate × dt / 10  (单位 0.01°)。
+         * 用累加器把不足 0.01° 的余量攒下来，低速也不丢。*/
+        int32_t inc      = s_rate_acc[idx] + (int32_t)rate * (int32_t)dt;
+        int32_t delta_cd = inc / 10;
+        s_rate_acc[idx]  = inc - delta_cd * 10;
+        if (delta_cd == 0) continue;
 
-        s_target[idx] = (int16_t)next;
-        Arm_MoveJoint(js[k], (int16_t)next, 30);
+        int32_t lo = (int32_t)s_joint[idx].deg_min * 100;
+        int32_t hi = (int32_t)s_joint[idx].deg_max * 100;
+
+        int32_t next = s_target_cd[idx] + delta_cd;
+        if (next < lo) next = lo;
+        if (next > hi) next = hi;
+
+        if (next == s_target_cd[idx]) continue;
+        s_target_cd[idx] = next;
+
+        /* 直接写关节（不经过插值），保证速度完全跟手 */
+        int16_t deg    = (int16_t)(next / 100);
+        JointState *st = &s_js[idx];
+        st->cur        = deg;
+        st->from       = deg;
+        st->to         = deg;
+        st->active     = 0;
+        st->elapsed_ms = 0;
+        st->total_ms   = 0;
+        Arm_WriteJoint(idx, deg);
     }
 
+    /* ---------- 腕回转 步进 ---------- */
     if (rise & PAD_LB) {
-        s_target[(uint8_t)J_WRIST_R] =
-            clamp_i16((int16_t)(s_target[(uint8_t)J_WRIST_R] - PAD_WRIST_STEP),
-                      s_joint[(uint8_t)J_WRIST_R].deg_min,
-                      s_joint[(uint8_t)J_WRIST_R].deg_max);
-        Arm_MoveJoint(J_WRIST_R, s_target[(uint8_t)J_WRIST_R], 150);
+        uint8_t w  = (uint8_t)J_WRIST_R;
+        int16_t cur_deg = (int16_t)(s_target_cd[w] / 100);
+        int16_t next = clamp_i16((int16_t)(cur_deg - PAD_WRIST_STEP),
+                                 s_joint[w].deg_min, s_joint[w].deg_max);
+        Arm_MoveJoint(J_WRIST_R, next, 150);
     }
     if (rise & PAD_RB) {
-        s_target[(uint8_t)J_WRIST_R] =
-            clamp_i16((int16_t)(s_target[(uint8_t)J_WRIST_R] + PAD_WRIST_STEP),
-                      s_joint[(uint8_t)J_WRIST_R].deg_min,
-                      s_joint[(uint8_t)J_WRIST_R].deg_max);
-        Arm_MoveJoint(J_WRIST_R, s_target[(uint8_t)J_WRIST_R], 150);
+        uint8_t w  = (uint8_t)J_WRIST_R;
+        int16_t cur_deg = (int16_t)(s_target_cd[w] / 100);
+        int16_t next = clamp_i16((int16_t)(cur_deg + PAD_WRIST_STEP),
+                                 s_joint[w].deg_min, s_joint[w].deg_max);
+        Arm_MoveJoint(J_WRIST_R, next, 150);
     }
 
+    /* ---------- 夹爪 连续旋转 ---------- */
     if (pad->rt > PAD_GRIP_DEADZONE) {
         int16_t v = (int16_t)((int32_t)pad->rt * PAD_GRIP_RATE / 255);
         if (v < 20) v = 20;                       
