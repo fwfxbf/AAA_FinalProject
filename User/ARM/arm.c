@@ -46,14 +46,12 @@ static JointState s_js[ARM_JOINTS];
 static uint32_t   s_last_ms     = 0;
 static uint8_t    s_initialized = 0;
 
-/* 摇杆目标缓存：单位 0.01°（deg × 100）。
- * 用 32 位整数 + 0.01° 单位，避免 "rate * dt / 1000" 整数除法吃掉增量。 */
+/* 摇杆目标缓存：单位 0.01°（deg × 100）。 */
 static int32_t    s_target_cd[ARM_JOINTS];
 
-/* 手柄运行时状态（提前定义，供 Arm_Init 使用） */
+/* 手柄运行时状态 */
 static uint32_t   s_last_buttons = 0;
 static uint32_t   s_pad_last_ms  = 0;
-static uint8_t    s_grip_idle    = 1;
 static int32_t    s_rate_acc[ARM_JOINTS];   /* 0.01° 增量累加器 */
 
 /* ================== 动作组 ================== */
@@ -155,8 +153,6 @@ static void Arm_StartJoint(uint8_t idx, int16_t deg, uint16_t ms)
         return;
     }
 
-    /* 非连续关节：deg 是绝对角度目标，同步到摇杆缓存，
-     * 保证 MoveTo / PlayAction / MoveJoint 之后摇杆下一下从正确位置开始。 */
     s_target_cd[idx] = (int32_t)deg * 100;
 
     if (ms == 0 || deg == st->from) {
@@ -181,7 +177,6 @@ static uint8_t Arm_AllSettled(void)
     return 1;
 }
 
-/* 摇杆目标缓存同步到当前关节角度 */
 static void Arm_SyncTargetCache(void)
 {
     for (uint8_t i = 0; i < ARM_JOINTS; i++) {
@@ -216,7 +211,6 @@ void Arm_Init(void)
     s_last_ms      = Bsp_GetMs();
     s_pad_last_ms  = Bsp_GetMs();
     s_last_buttons = 0;
-    s_grip_idle    = 1;
     for (uint8_t i = 0; i < ARM_JOINTS; i++) s_rate_acc[i] = 0;
 
     s_initialized  = 1;
@@ -353,15 +347,15 @@ void Arm_Tick(void)
 /* *   左摇杆 X / Y   -> J_BASE / J_SHOULDER   速度控制 */
 /*  右摇杆 X / Y   -> J_ELBOW / J_WRIST_P   速度控制    */
 /*   LB / RB        -> J_WRIST_R  步进 ∓10°             */
-/*   LT / RT        -> J_GRIPPER  模拟量控制张开/闭合（0~255 映射到速度）*/
+/*   LT / RT        -> J_GRIPPER  模拟量速度控制（深度=速度）*/
 /*   A / B / Y      -> 动作组 GRAB / RELEASE / HOME     */
 /*   X              -> 急停（冻结所有关节）             */
-/*   DPAD、RS       -> 未占用，留给扩展                 */
 
-#define PAD_STICK_DEADZONE   3000      /* 摇杆死区，约 9%（假设轴范围 ±32768） */
+#define PAD_STICK_DEADZONE   3000      /* 摇杆死区（假设轴范围 ±32768） */
 #define PAD_STICK_RATE       60        /* 满偏速度 deg/s */
 #define PAD_GRIP_DEADZONE    20        /* 扳机死区，0~255 */
 #define PAD_GRIP_RATE        90        /* 扳机满偏对应的运转指令（±90） */
+#define PAD_GRIP_MIN_SPEED   20        /* 夹爪最小启动速度，防电机堵转不转 */
 #define PAD_WRIST_STEP       10        /* LB/RB 每次步进的度数 */
 
 static int16_t Pad_AxisToRate(int16_t axis)
@@ -383,17 +377,14 @@ void Arm_ApplyPad(const Padstate *pad)
     if (rise & PAD_B) { Arm_PlayAction(ARM_ACTION_RELEASE); return; }
     if (rise & PAD_Y) { Arm_PlayAction(ARM_ACTION_HOME);    return; }
 
-    /* 只在动作组播放期间阻塞摇杆；
-     * 普通关节的插值（MoveJoint 的 30ms 之类）不阻塞，
-     * 摇杆直接覆盖当前值即可。*/
     if (s_playing != 0) {
         s_pad_last_ms = Bsp_GetMs();
         return;
     }
 
     /* 计算本帧 dt */
-    uint32_t now = Bsp_GetMs();
-    uint32_t dt  = now - s_pad_last_ms;
+    uint32_t now  = Bsp_GetMs();
+    uint32_t dt   = now - s_pad_last_ms;
     s_pad_last_ms = now;
     if (dt > 100U) dt = 100U;
     if (dt == 0U)  dt = 1U;
@@ -411,8 +402,6 @@ void Arm_ApplyPad(const Padstate *pad)
             continue;
         }
 
-        /* rate(deg/s) × dt(ms) / 1000 × 100 = rate × dt / 10  (单位 0.01°)。
-         * 用累加器把不足 0.01° 的余量攒下来，低速也不丢。*/
         int32_t inc      = s_rate_acc[idx] + (int32_t)rate * (int32_t)dt;
         int32_t delta_cd = inc / 10;
         s_rate_acc[idx]  = inc - delta_cd * 10;
@@ -428,7 +417,6 @@ void Arm_ApplyPad(const Padstate *pad)
         if (next == s_target_cd[idx]) continue;
         s_target_cd[idx] = next;
 
-        /* 直接写关节（不经过插值），保证速度完全跟手 */
         int16_t deg    = (int16_t)(next / 100);
         JointState *st = &s_js[idx];
         st->cur        = deg;
@@ -456,19 +444,32 @@ void Arm_ApplyPad(const Padstate *pad)
         Arm_MoveJoint(J_WRIST_R, next, 150);
     }
 
-    /* ---------- 夹爪 连续旋转 ---------- */
-    if (pad->rt > PAD_GRIP_DEADZONE) {
-        int16_t v = (int16_t)((int32_t)pad->rt * PAD_GRIP_RATE / 255);
-        if (v < 20) v = 20;                       
-        Arm_MoveJoint(J_GRIPPER, (int16_t)(-v), 30);
-        s_grip_idle = 0;
-    } else if (pad->lt > PAD_GRIP_DEADZONE) {
-        int16_t v = (int16_t)((int32_t)pad->lt * PAD_GRIP_RATE / 255);
-        if (v < 20) v = 20;
-        Arm_MoveJoint(J_GRIPPER, v, 30);
-        s_grip_idle = 0;
-    } else if (!s_grip_idle) {
-        Arm_MoveJoint(J_GRIPPER, 0, 0);
-        s_grip_idle = 1;
+    /* ---------- 夹爪 连续旋转：扳机深度 = 速度，直接写 PWM ----------
+     * 不再走 Arm_MoveJoint 的 "运转 ms 后归零"，避免每帧重计时造成的顿挫。
+     * RT → 负向（闭合抓取）    LT → 正向（张开）
+     */
+    {
+        int16_t grip_speed = 0;
+
+        if (pad->rt > PAD_GRIP_DEADZONE) {
+            grip_speed = (int16_t)((int32_t)pad->rt * PAD_GRIP_RATE / 255);
+            if (grip_speed < PAD_GRIP_MIN_SPEED) grip_speed = PAD_GRIP_MIN_SPEED;
+            grip_speed = (int16_t)(-grip_speed);           /* RT: 闭合 */
+        } else if (pad->lt > PAD_GRIP_DEADZONE) {
+            grip_speed = (int16_t)((int32_t)pad->lt * PAD_GRIP_RATE / 255);
+            if (grip_speed < PAD_GRIP_MIN_SPEED) grip_speed = PAD_GRIP_MIN_SPEED;
+            /* LT: 张开 */
+        }
+
+        JointState *gst = &s_js[(uint8_t)J_GRIPPER];
+        if (gst->cur != grip_speed || gst->active) {
+            gst->active     = 0;
+            gst->cur        = grip_speed;
+            gst->from       = grip_speed;
+            gst->to         = grip_speed;
+            gst->elapsed_ms = 0;
+            gst->total_ms   = 0;
+            Arm_WriteJoint((uint8_t)J_GRIPPER, grip_speed);
+        }
     }
 }
