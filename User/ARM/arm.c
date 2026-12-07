@@ -22,7 +22,7 @@ typedef struct {
 
 static const JointCfg s_joint[ARM_JOINTS] = {
     /* ch  min  max  stop  deg_min deg_max inv cont  关节                    */
-    {  0, 102, 512,   0,   -90,     90,    0, 0 },  /* J_BASE     底座回转   */
+    {  0, 102, 512,   0,   -90,     90,    1, 0 },  /* J_BASE     底座回转（invert=1 修正方向） */
     {  6, 102, 512,   0,   -90,     90,    1, 0 },  /* J_SHOULDER 大臂（ch1 故障已避开，invert=1 修正方向） */
     {  2, 102, 512,   0,   -90,     90,    0, 0 },  /* J_ELBOW    小臂       */
     {  3, 102, 512,   0,   -90,     90,    0, 0 },  /* J_WRIST_P  腕俯仰     */
@@ -43,7 +43,7 @@ static const char *const s_joint_name[ARM_JOINTS] = {
 static const int16_t s_pose[ARM_POSE_COUNT][ARM_JOINTS] = {
     /*  base  sh   el   wp   wr  grip */
     {    0,   30,  -60,   0,   0,   0 },   /* 0 HOME    中立位 */
-    {  -45,  -30,   50,  20,   0,  90 },   /* 1 PICK_L  左侧张爪预抓取 */
+    {  -18,  -56,  -47,   0,  -14,  0 },   /* 1 PICK_L  左侧张爪预抓取 */
     {  -45,  -30,   50,  20,   0, -90 },   /* 2 HOLD_L  左侧夹紧 */
     {    0,   30,  -60,   0,   0, -90 },   /* 3 PLACE_L 回中放下（夹爪保持夹紧） */
     {   45,  -30,   50,  20,   0,  90 },   /* 4 PICK_R  右侧张爪预抓取 */
@@ -229,11 +229,12 @@ static void Arm_SyncTargetCache(void)
     }
 }
 
+/* 把关节立刻设到 deg（无过渡）。
+ * 注意：不改 s_target_cd —— 0.01° 的余数由 Arm_RateStep 保管，
+ * 这里若回写 deg*100 会把余数截掉，导致每帧积分 <1° 时永远走不动。 */
 static void Arm_SetJointImmediate(uint8_t idx, int16_t deg)
 {
     deg = clamp_i16(deg, s_joint[idx].deg_min, s_joint[idx].deg_max);
-
-    s_target_cd[idx] = (int32_t)deg * 100;
 
     JointState *st = &s_js[idx];
     st->cur        = deg;
@@ -429,11 +430,12 @@ void Arm_Tick(void)
 
 /* ================== 手柄映射 ================== */
 /* 正常模式（MODE_ARM）
- *   左摇杆 X / Y   -> J_WRIST_R / J_WRIST_P   速度控制
- *   十字键 ← / →   -> J_BASE   底座回转（慢速）  —— 你要的
- *   十字键 ↑ / ↓   -> J_ELBOW  小臂俯仰          —— 你要的
- *   LB / RB        -> J_SHOULDER 大臂 下 / 上    步进 5°
+ *   十字键 ← / →   -> J_BASE     ch0 底座回转（慢速）
+ *   十字键 ↑ / ↓   -> J_SHOULDER ch6 大臂升降
+ *   左摇杆 Y       -> J_ELBOW    ch2 小臂俯仰
+ *   右摇杆 X / Y   -> J_WRIST_R / J_WRIST_P  ch4 腕回转 / ch3 腕俯仰
  *   LT / RT        -> J_GRIPPER 模拟量速度控制（深度=速度）
+ *   LB / RB        -> 暂未使用
  *   A / B          -> 走到姿态 ARM_POSE_BTN_A / ARM_POSE_BTN_B（见 arm.h）
  *   Y              -> 回 HOME（姿态 0）
  *   X              -> 急停（冻结所有关节）
@@ -443,7 +445,7 @@ void Arm_Tick(void)
 #define PAD_STICK_RATE       60        /* 满偏速度 deg/s */
 #define PAD_BASE_RATE        30        /* 底座用十字键，慢一点 */
 #define PAD_ELBOW_RATE       45
-#define PAD_SHOULDER_STEP    5
+#define PAD_SHOULDER_RATE    40        /* 大臂按住旋转速度 deg/s */
 #define PAD_GRIP_DEADZONE    20        /* 扳机死区，0~255 */
 #define PAD_GRIP_RATE        90        /* 扳机满偏对应的运转指令（±90） */
 #define PAD_GRIP_MIN_SPEED   20        /* 夹爪最小启动速度，防电机堵转不转 */
@@ -540,42 +542,25 @@ void Arm_ApplyPad(const Padstate *pad)
     if (dt > 100U) dt = 100U;
     if (dt == 0U)  dt = 1U;
 
-    /* ---------- 摇杆速度控制：左X 腕回转、左Y 腕俯仰 ---------- */
+    /* ---------- 左摇杆 Y：小臂（ch2） ---------- */
+    Arm_RateStep((uint8_t)J_ELBOW, Pad_AxisToRate(pad->ly, PAD_ELBOW_RATE), dt);
+
+    /* ---------- 右摇杆 X / Y：腕回转（ch4）/ 腕俯仰（ch3） ---------- */
+    Arm_RateStep((uint8_t)J_WRIST_R, Pad_AxisToRate(pad->rx, PAD_STICK_RATE), dt);
+    Arm_RateStep((uint8_t)J_WRIST_P, Pad_AxisToRate(pad->ry, PAD_STICK_RATE), dt);
+
+    /* ---------- 十字键：← → 底座（ch0），↑ ↓ 大臂（ch6） ---------- */
     {
-        const int16_t axes[2] = { pad->lx, pad->ly };
-        const ArmJoint js[2]  = { J_WRIST_R, J_WRIST_P };
+        int16_t base_rate = 0;
+        int16_t sh_rate   = 0;
 
-        for (uint8_t k = 0; k < 2; k++) {
-            uint8_t idx  = (uint8_t)js[k];
-            int16_t rate = Pad_AxisToRate(axes[k], PAD_STICK_RATE);
-            Arm_RateStep(idx, rate, dt);
-        }
-    }
+        if (btn & PAD_DPAD_LEFT)  base_rate = -PAD_BASE_RATE;
+        if (btn & PAD_DPAD_RIGHT) base_rate = +PAD_BASE_RATE;
+        if (btn & PAD_DPAD_UP)    sh_rate   = +PAD_SHOULDER_RATE;
+        if (btn & PAD_DPAD_DOWN)  sh_rate   = -PAD_SHOULDER_RATE;
 
-    /* ---------- 十字键：← → 底座（慢），↑ ↓ 小臂 ---------- */
-    {
-        int16_t base_rate  = 0;
-        int16_t elbow_rate = 0;
-
-        if (btn & PAD_DPAD_LEFT)  base_rate  = -PAD_BASE_RATE;
-        if (btn & PAD_DPAD_RIGHT) base_rate  = +PAD_BASE_RATE;
-        if (btn & PAD_DPAD_DOWN)  elbow_rate = -PAD_ELBOW_RATE;
-        if (btn & PAD_DPAD_UP)    elbow_rate = +PAD_ELBOW_RATE;
-
-        Arm_RateStep((uint8_t)J_BASE,  base_rate,  dt);
-        Arm_RateStep((uint8_t)J_ELBOW, elbow_rate, dt);
-    }
-
-    /* ---------- 大臂：LB 下 / RB 上，步进 ---------- */
-    if (rise & PAD_LB) {
-        int16_t next = clamp_i16((int16_t)(Arm_GetJoint(J_SHOULDER) - PAD_SHOULDER_STEP),
-                                 s_joint[J_SHOULDER].deg_min, s_joint[J_SHOULDER].deg_max);
-        Arm_MoveJoint(J_SHOULDER, next, 150);
-    }
-    if (rise & PAD_RB) {
-        int16_t next = clamp_i16((int16_t)(Arm_GetJoint(J_SHOULDER) + PAD_SHOULDER_STEP),
-                                 s_joint[J_SHOULDER].deg_min, s_joint[J_SHOULDER].deg_max);
-        Arm_MoveJoint(J_SHOULDER, next, 150);
+        Arm_RateStep((uint8_t)J_BASE,     base_rate, dt);
+        Arm_RateStep((uint8_t)J_SHOULDER, sh_rate,   dt);
     }
 
     /* ---------- 夹爪 ---------- */

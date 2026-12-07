@@ -11,11 +11,12 @@
 #include "line_pid.h"
 #include "arm.h"
 #include "pad.h"
-#define KP              0.06f
+#define KP              0.07f
 #define KI              0.0f
-#define KD              0.5f
-#define TRACK_BASE_VX   64
+#define KD              0.8f
+#define TRACK_BASE_VX   67
 #define TRACK_TURN_VX   1
+#define TRACK_TURN_W    17
 #define TRACK_W_MAX     25
 #define TRACK_W2VY      0
 
@@ -47,6 +48,7 @@ void App_Init(void)
   Chassis_Init();
   Track_Init();
   Arm_Init();
+  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_RESET);
   LinePid_Init(&s_track_pid, KP, KI, KD, (float)TRACK_W_MAX);
   App_Mode_Init();
 }
@@ -61,9 +63,9 @@ void App_Loop(void)
   {
 
     const Padstate *p = Pad_Get();
-    ly2vx = p->ly / 300;
-    lx2vy = p->lx / -300;
-    rx2w  = p->rx / -1400;   /* 手柄数据转速度 */
+    ly2vx = p->ly / 500;
+    lx2vy = p->lx / -500;
+    rx2w  = p->rx / -2000;   /* 手柄数据转速度 */
 
     if (mode == MODE_TRACK && last_mode != MODE_TRACK)  Track_Init();
     last_mode = mode;
@@ -107,9 +109,9 @@ void App_Loop(void)
           {
             line_vx = TRACK_TURN_VX;
             line_vy = 0;
-            if (w > 0)  w = 16;
+            if (w > 0)  w = TRACK_TURN_W;
             else if (w == 0) w = 0;
-            else        w = -16;
+            else        w = -TRACK_TURN_W;
             //w = Fwfx(-(int16_t)LinePid_Update(&s_track_pid, s_err, 0.01f), 0, 100 * KP, 13, 20);
           }
           Chassis_SetVelocity(line_vx, line_vy, w);
