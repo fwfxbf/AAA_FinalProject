@@ -82,7 +82,9 @@ HAL_StatusTypeDef PCA9685_SetPWM(uint8_t channel, uint16_t on, uint16_t off)
     buf[2] = (uint8_t)(off & 0xFF);
     buf[3] = (uint8_t)(off >> 8);
 
-    return st_of(Bsp_I2c_MemWrite(BSP_I2C1, PCA9685_ADDR, reg, buf, 4U));
+    /* 走校验写：I2C 错一位不会报错，写歪的 LED 寄存器会让舵机收到
+     * 非法脉宽（窄脉冲 / 反相 / 全高），定角度舵机会失去参考单向狂转。 */
+    return st_of(Bsp_I2c_MemWriteVerified(BSP_I2C1, PCA9685_ADDR, reg, buf, 4U));
 }
 
 HAL_StatusTypeDef PCA9685_SetServoAngle(uint8_t channel, uint8_t angle)
@@ -90,4 +92,26 @@ HAL_StatusTypeDef PCA9685_SetServoAngle(uint8_t channel, uint8_t angle)
     if (angle > 180) angle = 180;
     uint16_t pwm = SERVO_MIN_PWM +(uint16_t)(((uint32_t)(SERVO_MAX_PWM - SERVO_MIN_PWM) * angle) / 180);
     return PCA9685_SetPWM(channel, 0, pwm);
+}
+
+/* 只读检查，不动寄存器。放在主循环里每 500ms 调一次，
+ * 一旦芯片被复位 / 被误写，就能在 0.5s 内被发现并整板重来。 */
+uint8_t PCA9685_HealthCheck(void)
+{
+    uint8_t mode1    = 0U;
+    uint8_t prescale = 0U;
+    uint8_t want     = (uint8_t)(25000000.0f / (4096.0f * SERVO_FREQ) - 1.0f + 0.5f);
+
+    if (!Bsp_I2c_MemRead(BSP_I2C1, PCA9685_ADDR, PCA9685_MODE1, &mode1, 1U)) {
+        return 0U;
+    }
+    if (!Bsp_I2c_MemRead(BSP_I2C1, PCA9685_ADDR, PCA9685_PRESCALE, &prescale, 1U)) {
+        return 0U;
+    }
+
+    if (mode1 & PCA9685_MODE1_SLEEP)  return 0U;   /* 睡了：所有输出停摆 */
+    if (!(mode1 & PCA9685_MODE1_AI))  return 0U;   /* 自增没了：多字节写会错位 */
+    if (prescale != want)             return 0U;   /* 频率被打回默认 200Hz */
+
+    return 1U;
 }

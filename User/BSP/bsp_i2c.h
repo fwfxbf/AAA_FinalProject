@@ -62,6 +62,23 @@ void     Bsp_I2c_BusRecover(BspI2cBus bus);
 /* 累计出错次数（按总线分开计）：调试时看它涨不涨，比看波形快 */
 uint32_t Bsp_I2c_ErrorCount(BspI2cBus bus);
 
+/* 统计。注意 ok/fail 是 HAL 层的结果，而 verify_fail 是"写下去和读回来
+ * 不一致"——后者不带任何 HAL 错误（I2C 没有 CRC，错一位照样 ACK），
+ * 是这条线上最隐蔽的一种坏法，只能靠回读发现。 */
+typedef struct {
+    uint32_t ok;           /* 写 + 回读一致 */
+    uint32_t fail;         /* HAL 直接报错（NACK / 超时 / BUSY） */
+    uint32_t verify_fail;  /* HAL 说成功，但读回来不是写下去的值 */
+    uint32_t recover;      /* 总线恢复次数 */
+} BspI2cStats;
+
+const BspI2cStats *Bsp_I2c_GetStats(BspI2cBus bus);
+
+/* 写 + 立即回读比对，不一致自动重试一次；仍不一致返回 false。
+ * 专给 PCA9685 这类"写歪了也不会报错"的寄存器用。 */
+bool Bsp_I2c_MemWriteVerified(BspI2cBus bus, uint8_t addr7, uint8_t reg,
+                              const uint8_t *buf, uint16_t len);
+
 #ifdef __cplusplus
 }
 #endif

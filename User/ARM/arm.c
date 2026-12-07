@@ -7,6 +7,14 @@
 
 #define ARM_I2C_HANDLE   (&hi2c1)
 
+/* ---- 安全层 ----
+ * I2C 写歪一次、舵机板复位一次，都可能让某个通道一直输出错误波形。
+ * 定角度舵机收到非法脉宽会失去位置参考，像电机一样单向狂转。
+ * 下面三个周期把"坏掉的状态"变成"最多错 100ms 就自愈"。 */
+#define ARM_REFRESH_MS   100U   /* 无条件全量重写周期 */
+#define ARM_HEALTH_MS    500U   /* PCA9685 健康检查周期 */
+#define ARM_FAIL_LIMIT   3U     /* 连续失败多少次就切断脉冲 */
+
 /* ================== 关节配置 ================== */
 
 typedef struct {
@@ -69,6 +77,13 @@ static uint8_t    s_initialized = 0;
 
 /* 每个关节最近一次真正写到 PCA9685 的 PWM，值没变就不发 I2C */
 static int16_t    s_last_pwm[ARM_JOINTS];
+
+/* 安全层状态 */
+static uint32_t   s_refresh_ms = 0;
+static uint32_t   s_health_ms  = 0;
+static uint8_t    s_fail_run   = 0;
+static uint8_t    s_oe_off     = 0;
+static uint8_t    s_pad_lost   = 0;
 
 /* 摇杆目标缓存：单位 0.01°（deg × 100）。 */
 static int32_t    s_target_cd[ARM_JOINTS];
@@ -155,20 +170,51 @@ static void Arm_WriteJoint(uint8_t idx, int16_t val)
     int16_t pwm = Arm_DegToPwm(idx, val);
 
     /* 值没变就不发 I2C：摇杆每帧都在写同一个角度时不再刷总线。
-     * continuous（夹爪）每次都写，保证 stop 一定落到板上。 */
+     * continuous（夹爪）每次都写，保证 stop 一定落到板上。
+     *
+     * 注意：正因为"没变不发"，一旦这个通道被写歪，它就会一直挂着不动，
+     * 所以 Arm_Tick 里还有每 ARM_REFRESH_MS 一次的全量重写兜底。 */
     if (!s_joint[idx].continuous && pwm == s_last_pwm[idx]) return;
     s_last_pwm[idx] = pwm;
 
     if (PCA9685_SetPWM(s_joint[idx].channel, 0, (uint16_t)pwm) != HAL_OK) {
-        /* 走的是 Bsp_I2c，失败已计数且 HAL 状态已自动修复；
-         * 这里只做一次总线救活，避免"从某次起一直失败"。 */
+        /* 校验写连"写下去 != 读回来"也算失败，走到这里说明总线真的有问题：
+         * 1) 连续失败到 ARM_FAIL_LIMIT 次就拉高 SERVO_OE，宁可让舵机没信号，
+         *    也不让板子继续输出错误波形把它带飞；
+         * 2) 顺手救一次总线（200ms 节流，避免把主循环拖死）。 */
+        s_last_pwm[idx] = -1;        /* 强制下一帧重写 */
+
+        if (s_fail_run < 0xFFU) s_fail_run++;
+        if (s_fail_run >= ARM_FAIL_LIMIT && !s_oe_off) {
+            s_oe_off = 1;
+            HAL_GPIO_WritePin(SERVO_OE_GPIO_Port, SERVO_OE_Pin, GPIO_PIN_SET);
+            Bsp_Printf("[ARM] I2C1 连续失败 %u 次，已拉高 SERVO_OE 切断舵机脉冲\r\n",
+                       (unsigned)s_fail_run);
+        }
+
         static uint32_t s_recover_ms = 0;
         uint32_t now = Bsp_GetMs();
         if (now - s_recover_ms > 200U) {
             s_recover_ms = now;
             Bsp_I2c_BusRecover(BSP_I2C1);
-            s_last_pwm[idx] = -1;    /* 强制下一帧重写 */
         }
+    } else {
+        s_fail_run = 0;
+        if (s_oe_off) {              /* 总线自己活过来了：重新使能输出 */
+            s_oe_off = 0;
+            HAL_GPIO_WritePin(SERVO_OE_GPIO_Port, SERVO_OE_Pin, GPIO_PIN_RESET);
+            Bsp_Printf("[ARM] I2C1 恢复，重新使能舵机输出\r\n");
+        }
+    }
+}
+
+/* 无条件把所有关节的当前值重写一遍（打掉缓存）。
+ * 被写歪 / 板子复位 / 半截写入造成的坏状态，最多只活一个刷新周期。 */
+static void Arm_RefreshAll(void)
+{
+    for (uint8_t i = 0; i < ARM_JOINTS; i++) {
+        s_last_pwm[i] = -1;
+        Arm_WriteJoint(i, s_js[i].cur);
     }
 }
 
@@ -380,6 +426,39 @@ void Arm_Tick(void)
     uint32_t dt  = now - s_last_ms;
     s_last_ms    = now;
 
+    /* --- 兜底 1：定时全量重写，不依赖"值是否变化" ---
+     * 已经断过脉冲（总线判死）时降到 1s 一次：此时每次写都要付 20ms 超时，
+     * 6 个关节轮一遍就是 120ms，不能每 100ms 来一次。
+     * 但也不能不做——这是总线恢复后自动复活的唯一途径。 */
+    uint32_t refresh_ms = s_oe_off ? (ARM_REFRESH_MS * 10U) : ARM_REFRESH_MS;
+    if ((uint32_t)(now - s_refresh_ms) >= refresh_ms) {
+        s_refresh_ms = now;
+        Arm_RefreshAll();
+    }
+
+    /* --- 兜底 2：定时检查舵机板还活着（睡眠位 / 自增位 / 频率） ---
+     * 总线已判死时跳过：PCA9685_Init 要写 20 多次，会把主循环拖到几百 ms。 */
+    if (!s_oe_off && (uint32_t)(now - s_health_ms) >= ARM_HEALTH_MS) {
+        s_health_ms = now;
+        if (!PCA9685_HealthCheck()) {
+            Bsp_Printf("[ARM] PCA9685 状态异常(睡眠/自增丢失/频率不对)，整板重新初始化\r\n");
+            (void)PCA9685_Init(ARM_I2C_HANDLE);
+            Arm_RefreshAll();
+        }
+    }
+
+    /* --- 兜底 3：每 5s 打一次 I2C 统计 ---
+     * verify 涨 = "HAL 说写成功，但读回来不是那个值"，即 I2C 静默错位。
+     * 这是判断"到底是不是总线在说谎"的唯一硬指标。 */
+    static uint32_t s_stats_ms = 0;
+    if ((uint32_t)(now - s_stats_ms) >= 5000U) {
+        s_stats_ms = now;
+        const BspI2cStats *st = Bsp_I2c_GetStats(BSP_I2C1);
+        Bsp_Printf("[ARM] i2c1 ok:%lu fail:%lu verify:%lu recover:%lu\r\n",
+                   (unsigned long)st->ok, (unsigned long)st->fail,
+                   (unsigned long)st->verify_fail, (unsigned long)st->recover);
+    }
+
     if (dt == 0) return;
     if (dt > 100U) dt = 100U;
 
@@ -520,6 +599,18 @@ static void Arm_GripperStep(const Padstate *pad)
 void Arm_ApplyPad(const Padstate *pad)
 {
     if (!s_initialized || pad == 0) return;
+
+    /* 手柄掉线后绝不能拿最后一帧陈旧数据继续积分：
+     * app_mode 只在掉线那一刻停一次，而这里是每 10ms 都会被调用一次，
+     * 底座会顺着最后按住的十字键一路顶到底。 */
+    if (!Pad_IsAlive()) {
+        if (!s_pad_lost) {
+            s_pad_lost = 1;
+            Arm_Stop();
+        }
+        return;
+    }
+    s_pad_lost = 0;
 
     uint32_t btn   = pad->buttons;
     uint32_t rise  = btn & ~s_last_buttons;

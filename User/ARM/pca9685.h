@@ -27,4 +27,8 @@ HAL_StatusTypeDef PCA9685_Init(I2C_HandleTypeDef *hi2c);
 HAL_StatusTypeDef PCA9685_SetPWM(uint8_t channel, uint16_t on, uint16_t off);
 HAL_StatusTypeDef PCA9685_SetServoAngle(uint8_t channel, uint8_t angle);
 
+/* 板子还活着吗：MODE1 不能睡、AI 必须在、PRESCALE 必须是 50Hz 对应的值。
+ * 返回 1 = 正常；0 = 需要 PCA9685_Init() 整板重来。 */
+uint8_t PCA9685_HealthCheck(void);
+
 #endif
