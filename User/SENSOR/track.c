@@ -11,24 +11,18 @@
 
 //阈值
 #define WIDTH_LINE          3U     //正常线宽：1~3 个探头
-#define WIDTH_SIDE          5U     //单侧横线：4~5 个探头（正常线最多 2~3 个）
-#define WIDTH_JUNCTION      7U     //全黑/十字：7~8 个探头（原 9U 永远达不到）
+#define WIDTH_SIDE          5U     //单侧横线：4~5 个探头
+#define WIDTH_JUNCTION      7U     //全黑/宽黑：7~8 个探头（8 探头最大 width=8，原 9U 永远不成立）
 #define JUNC_CONFIRM        3U     //连续 3 拍才认路口
 #define JUNC_DIR_THRESHOLD  10     //黑区中心偏离超过这个值，就按黑区方向转
 #define TURN_MIN_MS         250U   //转弯至少转这么久（防止刚进来就退出）
 #define TURN_TIMEOUT_MS     3000U  //转弯最多转这么久（保险丝，防止一直打转）
 #define CENTER_OK           50     //线中心偏离小于这个值就算"回到中间了"
-#define LOST_TIMEOUT_MS     2000U  // 丢线超过 2000ms 停车
-#define I2C_FAIL_MAX        5U     // I2C 连续失败 5 次就当丢线
+#define LOST_TIMEOUT_MS     2000U  //丢线超过 2000ms 停车
+#define I2C_FAIL_MAX        5U     //I2C 连续失败 5 次就当丢线
 
 /* X1 最左 → X8 最右 */
 static const int16_t W[8] = { -100, -71, -43, -14, 14, 43, 71, 100 };
-
-//预设路线
-typedef enum { ACT_STRAIGHT = 0, ACT_LEFT, ACT_RIGHT } Act;
-
-static const Act PLAN[] = { ACT_STRAIGHT, ACT_RIGHT, ACT_LEFT };
-#define PLAN_NUM  (sizeof(PLAN) / sizeof(PLAN[0]))
 
 //内部状态
 static uint8_t    s_raw;
@@ -38,9 +32,9 @@ static TrackState s_state;
 static uint8_t    s_junc_cnt;
 static uint32_t   s_state_ms;
 static int8_t     s_last_dir;
-static uint8_t    s_plan_idx;
 static uint8_t    s_fail;       // I2C 连续失败次数
 static bool       s_armed;      // 已经看到过正常线，才允许识别下一个路口
+static bool       s_finished;   // 全黑终点：永久停车，不再恢复
 
 //采样（非阻塞，一拍一次：先取上一次的数据，再发起下一次请求）
 static void Track_Sample(void)
@@ -123,36 +117,29 @@ static int16_t Line_WeightedError(uint8_t raw)
     return (n > 0) ? (int16_t)(sum / n) : 0;
 }
 
-/* 进路口：查路线表；需要转向时，优先按黑区中心方向转 */
+/* 进路口：
+ *   - 全黑居中（|center| < JUNC_DIR_THRESHOLD）：永久停车
+ *   - 单侧宽黑：按黑区中心方向左/右转
+ */
 static void Enter_Junction(uint8_t width, int16_t center)
 {
-    Act act = PLAN[s_plan_idx];
+    (void)width;    /* 方向只看 center，width 留给以后扩展 */
 
-    (void)width;
-
-    s_plan_idx++;
-    if (s_plan_idx >= PLAN_NUM) {
-        s_plan_idx = 0;
-    }
-
+    /* 清去抖计数、锁路口识别，避免残留导致误触发 */
     s_junc_cnt = 0;
     s_armed    = false;
     s_state_ms = Bsp_GetMs();
 
-    /* 先按黑区方向：单侧 6 个时 center=±28，一定走这里 */
-    if (center < -JUNC_DIR_THRESHOLD) {
-        s_last_dir = -1;        /* 黑区偏左 → 左转 */
-    } else if (center > JUNC_DIR_THRESHOLD) {
-        s_last_dir = 1;         /* 黑区偏右 → 右转 */
-    } else if (act == ACT_STRAIGHT) {
-        /* 只有黑区居中（全黑十字）时，才看 PLAN 的直行 */
-        s_state = TRACK_JUNCTION;
-        s_err   = 0;
+    /* 全黑居中：终点，永久停车 */
+    if ((center > -JUNC_DIR_THRESHOLD) && (center < JUNC_DIR_THRESHOLD)) {
+        s_finished = true;
+        s_state    = TRACK_STOP;
+        s_err      = 0;
         return;
-    } else {
-        /* 居中但 PLAN 是转向：用 PLAN 兜底 */
-        s_last_dir = (act == ACT_LEFT) ? -1 : 1;
     }
+
+    /* 单侧宽黑：按黑区方向转 */
+    s_last_dir = (center < 0) ? -1 : 1;
 
     s_state = TRACK_TURNING;
     s_err   = (int16_t)(s_last_dir * 100);
@@ -170,9 +157,9 @@ void Track_Init(void)
     s_junc_cnt = 0;
     s_state_ms = Bsp_GetMs();
     s_last_dir = 1;
-    s_plan_idx = 0;
     s_fail     = 0;
     s_armed    = true;
+    s_finished = false;
 }
 
 /* 10ms 任务：采样 + 状态机 */
@@ -213,7 +200,7 @@ void Track_Task(void)
         s_last_dir = (s_err >= 0) ? 1 : -1;
         break;
 
-    /* 路口：直行穿过（等黑区变窄） */
+    /* 路口：直行穿过（等黑区变窄）—— 本版本不再由 PLAN 进入，保留以兼容旧状态 */
     case TRACK_JUNCTION:
         s_junc_cnt = 0;
         s_err      = 0;
@@ -255,12 +242,15 @@ void Track_Task(void)
         }
         break;
 
-    /* 停车（留出口：线回来了就恢复） */
+    /* 停车：
+     *   - 全黑终点（s_finished=true）：永久停，不再恢复
+     *   - 丢线超时（s_finished=false）：线回来可恢复
+     */
     case TRACK_STOP:
     default:
         s_junc_cnt = 0;
         s_err      = 0;
-        if (width != 0) {
+        if (!s_finished && (width != 0)) {
             s_state    = TRACK_NORMAL;
             s_state_ms = Bsp_GetMs();
         }
