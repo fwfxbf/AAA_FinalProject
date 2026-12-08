@@ -94,6 +94,21 @@ HAL_StatusTypeDef PCA9685_SetServoAngle(uint8_t channel, uint8_t angle)
     return PCA9685_SetPWM(channel, 0, pwm);
 }
 
+bool PCA9685_GetPWM(uint8_t channel, uint16_t *off)
+{
+    uint8_t rb[2];
+
+    if ((channel > 15U) || (off == NULL)) return false;
+
+    if (!Bsp_I2c_MemRead(BSP_I2C1, PCA9685_ADDR,
+                         (uint8_t)(PCA9685_LED0_OFF_L + channel * 4U), rb, 2U)) {
+        return false;
+    }
+
+    *off = (uint16_t)((uint16_t)rb[0] | ((uint16_t)rb[1] << 8));
+    return true;
+}
+
 /* 只读检查，不动寄存器。放在主循环里每 500ms 调一次，
  * 一旦芯片被复位 / 被误写，就能在 0.5s 内被发现并整板重来。 */
 uint8_t PCA9685_HealthCheck(void)

@@ -9,7 +9,8 @@
 
 /* ---- 安全层 ----
  * I2C 写歪一次、舵机板复位一次，都可能让某个通道一直输出错误波形。
- * 定角度舵机收到非法脉宽会失去位置参考，像电机一样单向狂转。
+ * 定位舵机吃到非法脉宽会乱抖、丢位置，或被顶到机械死点一直堵转；
+ * 连续旋转舵机则会直接失控狂转（本项目夹爪已换成 180° 定位舵机，不再有这种工况）。
  * 下面三个周期把"坏掉的状态"变成"最多错 100ms 就自愈"。 */
 #define ARM_REFRESH_MS   100U   /* 无条件全量重写周期 */
 #define ARM_HEALTH_MS    500U   /* PCA9685 健康检查周期 */
@@ -30,13 +31,18 @@ typedef struct {
 
 static const JointCfg s_joint[ARM_JOINTS] = {
     /* ch  min  max  stop  deg_min deg_max inv cont  关节                    */
-    {  0, 102, 512,   0,   -90,     90,    1, 0 },  /* J_BASE     底座回转（invert=1 修正方向） */
-    {  6, 102, 512,   0,   -90,     90,    1, 0 },  /* J_SHOULDER 大臂（ch1 故障已避开，invert=1 修正方向） */
+    {  0, 102, 512,   0,   -30,     30,    1, 0 },  /* J_BASE     底座回转（invert=1 修正方向） */
+    {  6, 102, 512,   0,   -90,    90,    1, 0 },  /* J_SHOULDER 大臂（ch1 故障已避开，invert=1 修正方向） */
     {  2, 102, 512,   0,   -90,     90,    0, 0 },  /* J_ELBOW    小臂       */
     {  3, 102, 512,   0,   -90,     90,    0, 0 },  /* J_WRIST_P  腕俯仰     */
     {  4, 102, 512,   0,   -90,     90,    0, 0 },  /* J_WRIST_R  腕回转     */
-    {  5, 260, 470, 368,   -90,     90,    0, 1 },  /* J_GRIPPER  丝杠夹爪（360°连续） */
+    {  5, 102, 512,   0,  -ARM_GRIP_LIMIT_DEG, ARM_GRIP_LIMIT_DEG, 0, 0 },  /* J_GRIPPER  丝杠夹爪（180°定位舵机，限位 ±60°） */
 };
+
+/* 夹爪脉宽参考（50Hz，102/512 ≈ 500/2500us）：
+ *   -60°(全夹) -> 171 (~835us)   0°(中位) -> 307 (1500us)   +60°(全开) -> 443 (~2165us)
+ * 换舵机 / 改行程只动上面 J_GRIPPER 那一行的 min_pwm / max_pwm 和
+ * ARM_GRIP_LIMIT_DEG（arm.h）即可，别的地方都是按角度算的。 */
 
 static const int16_t s_home[ARM_JOINTS] = { 0, 30, -60, 0, 0, 0 };
 
@@ -47,16 +53,18 @@ static const char *const s_joint_name[ARM_JOINTS] = {
 /* ================== 预设姿态表（抓取 / 放置固定位置的物块） ================== */
 /* 每行 6 个角度，顺序：底座、大臂、小臂、腕俯仰、腕回转、夹爪。
  *   - 串口每 500ms 打印一次当前 6 关节角度，照着抄进来即可。
+ *   - 夹爪列：-60 全夹 / 0 半开（中位，不是"停"）/ +60 全开。
+ *     想让某个姿态保持夹紧，必须显式写 -60；写 0 会被舵机当场开到半开。
  */
 static const int16_t s_pose[ARM_POSE_COUNT][ARM_JOINTS] = {
     /*  base  sh   el   wp   wr  grip */
-    {    0,   30,  -60,   0,   0,   0 },   /* 0 HOME    中立位 */
-    {  -18,  -56,  -47,   0,  -14,  0 },   /* 1 PICK_L  左侧张爪预抓取 */
-    {  -45,  -30,   50,  20,   0, -90 },   /* 2 HOLD_L  左侧夹紧 */
-    {    0,   30,  -60,   0,   0, -90 },   /* 3 PLACE_L 回中放下（夹爪保持夹紧） */
-    {   45,  -30,   50,  20,   0,  90 },   /* 4 PICK_R  右侧张爪预抓取 */
-    {   45,  -30,   50,  20,   0, -90 },   /* 5 HOLD_R  右侧夹紧 */
-    {    0,   30,  -60,   0,   0,  90 },   /* 6 PLACE_R 回中张开 */
+    {    0,   72,  -60,   0,   0,   0 },   /* 0 HOME    中立位 */
+    {  -10,   -7,  -34,  30, -31,   0 },   /* 1 PICK_L  左侧张爪预抓取 */
+    {  -45,  -30,   50,  20,   0, -60 },   /* 2 HOLD_L  左侧夹紧 */
+    {    0,   30,  -60,   0,   0, -60 },   /* 3 PLACE_L 回中放下（夹爪保持夹紧） */
+    {    0,   13,  -45,  49,  43,   0 },   /* 4 PICK_R  右侧张爪预抓取 */
+    {   45,  -30,   50,  20,   0, -60 },   /* 5 HOLD_R  右侧夹紧 */
+    {    0,   30,  -60,   0,   0,  60 },   /* 6 PLACE_R 回中张开 */
     {    0,   30,  -60,   0,   0,   0 },   /* 7 预留   自己填 */
 };
 
@@ -100,20 +108,53 @@ typedef struct {
     uint16_t      ms;
 } ActionStep;
 
+/* 注意：夹爪 0° 现在 = 舵机中位（半开），不再是连续舵机的"停"。
+ * 所以动作组里"回 HOME"那一步必须显式带上夹爪角度，否则夹住的东西会被
+ * 半开路过的 0° 直接放掉。 */
 static const ActionStep s_act_grab[] = {
-    { {   0, -30,  50,  20,   0,  90 },  800 },
-    { {   0, -30,  50,  20,   0, -90 }, 1000 },   /* 闭合夹爪 */
-    { {   0,  30, -60,   0,   0,   0 },  900 },
+    { {   0, -30,  50,  20,   0,  ARM_GRIP_LIMIT_DEG },  800 },   /* 先张开到位 */
+    { {   0, -30,  50,  20,   0, -ARM_GRIP_LIMIT_DEG }, 1000 },   /* 闭合夹爪 */
+    { {   0,  30, -60,   0,   0, -ARM_GRIP_LIMIT_DEG },  900 },   /* 回 HOME 但保持夹紧 */
 };
 
 static const ActionStep s_act_release[] = {
-    { {   0, -30,  50,  20,   0,   0 },  800 },
-    { {   0, -30,  50,  20,   0,  90 }, 1000 },   /* 张开夹爪 */
-    { {   0,  30, -60,   0,   0,   0 },  900 },
+    { {   0, -30,  50,  20,   0, -ARM_GRIP_LIMIT_DEG },  800 },   /* 带着物体过去，先不松 */
+    { {   0, -30,  50,  20,   0,  ARM_GRIP_LIMIT_DEG }, 1000 },   /* 张开夹爪 */
+    { {   0,  30, -60,   0,   0,  ARM_GRIP_LIMIT_DEG },  900 },   /* 收回时保持张开 */
 };
 
 static const ActionStep s_act_home[] = {
     { {   0,  30, -60,   0,   0,   0 }, 1000 },
+};
+
+/* ================== 手柄按键触发的动作组（数据自己填） ==================
+ * 一个动作组 = 若干"动作"，每个动作 = 6 个目标角度 + 过渡时间 ms。
+ * 列顺序和 s_pose 完全一样：base、sh、el、wp、wr、grip。
+ *   - 夹爪列：-60 全夹 / 0 半开（中位，不是"停"）/ +60 全开。
+ *   - 过渡时间宁大勿小：大了只是到位后原地等，不影响角度；
+ *     给小了会这一步还没走完就被下一步打断，看着一顿一顿的。
+ *   - 三张表里现在填的是 HOME 姿态的占位数据，直接烧录也不会乱甩机械臂。
+ *     把自己要的角度写进标了 TODO 的那几行即可。
+ *   - 增删行不用改别的地方：每组的"动作个数"是用 sizeof 现算的，
+ *     想加第 4 个动作就再拷一行。
+ */
+static const ActionStep s_act_lb[] = {          /* LB：4 个动作 */
+    { {  -10,   -7,  -34,  30, -31,   -60 }, 2000 },  /* 动作 1  TODO 填角度/时间 */
+    { {  -10,   -7,  -34,  43, -31,   -60 }, 500  },   /* 动作 2  TODO 填角度/时间 */
+    { {  -10,   25,  -66,  49,  -25,  -60 }, 500 },  /* 动作 3  TODO 填角度/时间 */
+    { {    0,   50,  -66,  40,    0,  -60 }, 400 },  /* 动作 4  TODO 填角度/时间 */
+};
+
+static const ActionStep s_act_rb[] = {          /* RB：4 个动作 */
+    { {   0,  13, -45,  39,  43, -60 }, 2000},
+    { {   0,  13, -45,  64,  43, -60 }, 500 },
+    { {  -3,  30, -66,  57,  43, -60 }, 500 },
+    { {   0,  50, -66,  40,   0, -60 }, 400 },
+};
+
+static const ActionStep s_act_x[] = {           /* X：2 个动作 */
+    { {   0,  30, -60,   0,   0,   0 }, 1000 },  /* 动作 1  TODO 填角度/时间 */
+    { {   0,  30, -60,   0,   0,   0 }, 2000 },  /* 动作 2  TODO 填角度/时间 */
 };
 
 typedef struct {
@@ -125,9 +166,18 @@ static const ActionDef s_actions[ARM_ACTION_COUNT] = {
     { s_act_grab,    (uint8_t)(sizeof(s_act_grab)    / sizeof(s_act_grab[0]))    },
     { s_act_release, (uint8_t)(sizeof(s_act_release) / sizeof(s_act_release[0])) },
     { s_act_home,    (uint8_t)(sizeof(s_act_home)    / sizeof(s_act_home[0]))    },
+    { s_act_lb,      (uint8_t)(sizeof(s_act_lb)      / sizeof(s_act_lb[0]))      },
+    { s_act_rb,      (uint8_t)(sizeof(s_act_rb)      / sizeof(s_act_rb[0]))      },
+    { s_act_x,       (uint8_t)(sizeof(s_act_x)       / sizeof(s_act_x[0]))       },
+};
+
+/* 串口日志用：名字要和上面的 s_actions 顺序一一对应 */
+static const char *const s_action_name[ARM_ACTION_COUNT] = {
+    "GRAB", "RELEASE", "HOME", "LB", "RB", "X"
 };
 
 static const ActionDef *s_playing   = 0;
+static uint8_t          s_play_id   = 0;
 static uint8_t          s_play_step = 0;
 static uint16_t         s_play_elapsed = 0;
 
@@ -165,12 +215,25 @@ static int16_t Arm_DegToPwm(uint8_t idx, int16_t val)
     return clamp_i16((int16_t)pwm, (int16_t)c->min_pwm, (int16_t)c->max_pwm);
 }
 
+/* Arm_DegToPwm 的逆运算：把板子上读回来的脉宽反算成角度。
+ * 复位后靠它把机械臂"捡"回原来的位置。 */
+static int16_t Arm_PwmToDeg(uint8_t idx, uint16_t pwm)
+{
+    const JointCfg *c = &s_joint[idx];
+    int32_t span = (int32_t)c->max_pwm - (int32_t)c->min_pwm;
+    int32_t mid  = (int32_t)c->min_pwm + span / 2;
+    int32_t deg  = (((int32_t)pwm - mid) * 180) / span;
+
+    if (c->invert) deg = -deg;
+    return clamp_i16((int16_t)deg, c->deg_min, c->deg_max);
+}
+
 static void Arm_WriteJoint(uint8_t idx, int16_t val)
 {
     int16_t pwm = Arm_DegToPwm(idx, val);
 
     /* 值没变就不发 I2C：摇杆每帧都在写同一个角度时不再刷总线。
-     * continuous（夹爪）每次都写，保证 stop 一定落到板上。
+     * continuous=1 的通道（目前没有）每次都写，保证 stop 一定落到板上。
      *
      * 注意：正因为"没变不发"，一旦这个通道被写歪，它就会一直挂着不动，
      * 所以 Arm_Tick 里还有每 ARM_REFRESH_MS 一次的全量重写兜底。 */
@@ -218,6 +281,8 @@ static void Arm_RefreshAll(void)
     }
 }
 
+/* 启动一个关节的过渡。定位关节（含夹爪）走 ms 线性插值，
+ * 角度先按 deg_min/deg_max 钳位，所以姿态表里写超了也顶不出限位。 */
 static void Arm_StartJoint(uint8_t idx, int16_t deg, uint16_t ms)
 {
     JointState *st = &s_js[idx];
@@ -301,26 +366,90 @@ static void Arm_PrintPose(const char *tag, uint8_t id)
 
 /* ================== 对外接口 ================== */
 
-void Arm_Init(void)
+/* 热启动：MCU 复位时舵机板并没有断电，它的 LED 寄存器里就是复位前的
+ * 最后一条命令。把脉宽读回来反算成角度、原地恢复，机械臂就不会在每次
+ * 按复位键时"啪"地甩回 HOME —— 底座那个满速大行程甩动最危险，
+ * 而且如果 HOME 在物理上不可达，舵机就会一直顶着不放。
+ * 返回 1 = 成功恢复；0 = 板子也被复位过 / 没配好，需要冷启动。 */
+static uint8_t Arm_TryRestoreFromBoard(void)
 {
-    if (PCA9685_Init(ARM_I2C_HANDLE) != HAL_OK) {
-        Bsp_Printf("[ARM] PCA9685 初始化失败，请检查 I2C1 接线与地址 (i2c err=%u)\r\n",
-                   (unsigned)Bsp_I2c_ErrorCount(BSP_I2C1));
-        return;
+    int16_t tmp[ARM_JOINTS];
+
+    if (!PCA9685_HealthCheck()) return 0;
+
+    for (uint8_t i = 0; i < ARM_JOINTS; i++) {
+        uint16_t pwm = 0U;
+
+        if (!PCA9685_GetPWM(s_joint[i].channel, &pwm)) return 0;
+
+        if (s_joint[i].continuous) {     /* 连续舵机没法恢复"速度"，一律先停 */
+            tmp[i] = 0;
+            continue;
+        }
+
+        /* 0 = 上电后从没写过；越界 = 板子被复位过 / 寄存器被写歪 → 不能信 */
+        if (pwm < s_joint[i].min_pwm || pwm > s_joint[i].max_pwm) return 0;
+
+        tmp[i] = Arm_PwmToDeg(i, pwm);
     }
 
     for (uint8_t i = 0; i < ARM_JOINTS; i++) {
-        s_js[i].cur        = s_home[i];
-        s_js[i].from       = s_home[i];
-        s_js[i].to         = s_home[i];
+        s_js[i].cur        = tmp[i];
+        s_js[i].from       = tmp[i];
+        s_js[i].to         = tmp[i];
         s_js[i].active     = 0;
         s_js[i].elapsed_ms = 0;
         s_js[i].total_ms   = 0;
         s_last_pwm[i]      = -1;
-        Arm_WriteJoint(i, s_home[i]);
+        if (s_joint[i].continuous) Arm_WriteJoint(i, 0);   /* 夹爪先停住 */
     }
 
     Arm_SyncTargetCache();
+    return 1;
+}
+
+void Arm_Init(void)
+{
+    uint8_t ok       = 0;
+    uint8_t restored = Arm_TryRestoreFromBoard();
+
+    if (restored) {
+        ok = 1;
+        Bsp_Printf("[ARM] 热启动：从舵机板读回上次位置，原地保持，不动机械臂\r\n");
+    }
+
+    /* 冷启动：整板重来。按复位键的瞬间总线可能正好停在一个半截事务上，
+     * 所以失败要能重试（先甩 9 个时钟把从机捅出来），而不是直接放弃。 */
+    for (uint8_t t = 0; t < 3U && !ok; t++) {
+        if (PCA9685_Init(ARM_I2C_HANDLE) == HAL_OK && PCA9685_HealthCheck()) {
+            ok = 1;
+        } else {
+            Bsp_I2c_BusRecover(BSP_I2C1);
+        }
+    }
+
+    if (!ok) {
+        /* 板子状态未知：宁可让舵机没信号，也不要把未知波形送给它。
+         * s_initialized 保持 0，App 那边调 Arm_EnableOutputs() 也不会打开 OE。 */
+        HAL_GPIO_WritePin(SERVO_OE_GPIO_Port, SERVO_OE_Pin, GPIO_PIN_SET);
+        Bsp_Printf("[ARM] PCA9685 初始化失败，保持输出关闭 (i2c err=%u)\r\n",
+                   (unsigned)Bsp_I2c_ErrorCount(BSP_I2C1));
+        return;
+    }
+
+    if (!restored) {
+        for (uint8_t i = 0; i < ARM_JOINTS; i++) {
+            s_js[i].cur        = s_home[i];
+            s_js[i].from       = s_home[i];
+            s_js[i].to         = s_home[i];
+            s_js[i].active     = 0;
+            s_js[i].elapsed_ms = 0;
+            s_js[i].total_ms   = 0;
+            s_last_pwm[i]      = -1;
+            Arm_WriteJoint(i, s_home[i]);
+        }
+        Arm_SyncTargetCache();
+    }
 
     s_playing      = 0;
     s_play_step    = 0;
@@ -328,11 +457,27 @@ void Arm_Init(void)
     s_last_ms      = Bsp_GetMs();
     s_pad_last_ms  = Bsp_GetMs();
     s_last_buttons = 0;
+    s_refresh_ms   = Bsp_GetMs();
+    s_health_ms    = Bsp_GetMs();
+    s_fail_run     = 0;
+    s_oe_off       = 0;
+    s_pad_lost     = 1;              /* 手柄没开口之前一律当掉线 */
     for (uint8_t i = 0; i < ARM_JOINTS; i++) s_rate_acc[i] = 0;
 
     s_initialized  = 1;
 
     Bsp_Printf("[ARM] 初始化完毕\r\n");
+}
+
+/* 只有初始化成功才允许打开舵机输出。
+ * 之前 app_main 里那行裸的 HAL_GPIO_WritePin(PB5, RESET) 不管初始化成败，
+ * 都会把未知状态直接送给舵机。 */
+void Arm_EnableOutputs(void)
+{
+    if (!s_initialized) return;
+
+    s_oe_off = 0;
+    HAL_GPIO_WritePin(SERVO_OE_GPIO_Port, SERVO_OE_Pin, GPIO_PIN_RESET);
 }
 
 void Arm_MoveJoint(ArmJoint j, int16_t deg, uint16_t ms)
@@ -376,8 +521,12 @@ void Arm_PlayAction(uint8_t action_id)
     if (action_id >= ARM_ACTION_COUNT) return;
 
     s_playing      = &s_actions[action_id];
+    s_play_id      = action_id;
     s_play_step    = 0;
     s_play_elapsed = 0;
+
+    Bsp_Printf("[ARM] 动作组 %s 开始（%u 个动作）\r\n",
+               s_action_name[action_id], (unsigned)s_playing->count);
 
     const ActionStep *s = &s_playing->steps[0];
     for (uint8_t i = 0; i < ARM_JOINTS; i++) {
@@ -404,6 +553,8 @@ void Arm_Stop(void)
 
     s_playing = 0;
 
+    /* 定位关节（含夹爪）原地保持：夹爪会保持住当前的夹紧力，
+     * 不会像连续舵机那样"停脉冲"。想松开请用姿态 / LT。 */
     for (uint8_t i = 0; i < ARM_JOINTS; i++) {
         if (s_joint[i].continuous) {
             s_js[i].active = 0;
@@ -454,9 +605,12 @@ void Arm_Tick(void)
     if ((uint32_t)(now - s_stats_ms) >= 5000U) {
         s_stats_ms = now;
         const BspI2cStats *st = Bsp_I2c_GetStats(BSP_I2C1);
-        Bsp_Printf("[ARM] i2c1 ok:%lu fail:%lu verify:%lu recover:%lu\r\n",
+        /* oe:1 = 已经因为 I2C 连续失败切断舵机脉冲（所有关节都会失去保持力，
+         *        夹爪表现为"堵着一会儿突然松掉"），grip 是当前下发的夹爪角度。 */
+        Bsp_Printf("[ARM] i2c1 ok:%lu fail:%lu verify:%lu recover:%lu oe:%u grip:%d\r\n",
                    (unsigned long)st->ok, (unsigned long)st->fail,
-                   (unsigned long)st->verify_fail, (unsigned long)st->recover);
+                   (unsigned long)st->verify_fail, (unsigned long)st->recover,
+                   (unsigned)s_oe_off, Arm_GetJoint(J_GRIPPER));
     }
 
     if (dt == 0) return;
@@ -496,9 +650,13 @@ void Arm_Tick(void)
             s_play_step++;
             s_play_elapsed = 0;
             if (s_play_step >= s_playing->count) {
+                Bsp_Printf("[ARM] 动作组 %s 结束\r\n", s_action_name[s_play_id]);
                 s_playing = 0;
             } else {
                 const ActionStep *s = &s_playing->steps[s_play_step];
+                Bsp_Printf("[ARM] 动作组 %s 第 %u/%u 个动作\r\n",
+                           s_action_name[s_play_id],
+                           (unsigned)(s_play_step + 1), (unsigned)s_playing->count);
                 for (uint8_t i = 0; i < ARM_JOINTS; i++) {
                     Arm_StartJoint(i, s->pose[i], s->ms);
                 }
@@ -513,11 +671,13 @@ void Arm_Tick(void)
  *   十字键 ↑ / ↓   -> J_SHOULDER ch6 大臂升降
  *   左摇杆 Y       -> J_ELBOW    ch2 小臂俯仰
  *   右摇杆 X / Y   -> J_WRIST_R / J_WRIST_P  ch4 腕回转 / ch3 腕俯仰
- *   LT / RT        -> J_GRIPPER 模拟量速度控制（深度=速度）
- *   LB / RB        -> 暂未使用
+ *   LT / RT        -> J_GRIPPER 位置控制（深度=张开/闭合角速度，松开就停住）
+ *   LB             -> 播放动作组 ARM_ACTION_LB（3 个动作，表在下面自己填）
+ *   RB             -> 播放动作组 ARM_ACTION_RB（3 个动作，表在下面自己填）
+ *   X              -> 播放动作组 ARM_ACTION_X （2 个动作，表在下面自己填）
  *   A / B          -> 走到姿态 ARM_POSE_BTN_A / ARM_POSE_BTN_B（见 arm.h）
  *   Y              -> 回 HOME（姿态 0）
- *   X              -> 急停（冻结所有关节）
+ *   RS（右摇杆按下）-> 急停（冻结所有关节）
  */
 
 #define PAD_STICK_DEADZONE   4000      /* 摇杆死区（轴范围 ±32768），老手柄漂移常 3000+ */
@@ -526,8 +686,7 @@ void Arm_Tick(void)
 #define PAD_ELBOW_RATE       45
 #define PAD_SHOULDER_RATE    40        /* 大臂按住旋转速度 deg/s */
 #define PAD_GRIP_DEADZONE    20        /* 扳机死区，0~255 */
-#define PAD_GRIP_RATE        90        /* 扳机满偏对应的运转指令（±90） */
-#define PAD_GRIP_MIN_SPEED   20        /* 夹爪最小启动速度，防电机堵转不转 */
+#define PAD_GRIP_RATE        60        /* 扳机满偏 -> 夹爪角速度 60°/s，±60° 走完约 2s */
 
 /* 死区外线性映射：死区边缘 0，满偏 PAD_STICK_RATE */
 static int16_t Pad_AxisToRate(int16_t axis, int16_t rate_max)
@@ -569,31 +728,29 @@ static void Arm_RateStep(uint8_t idx, int16_t rate, uint32_t dt)
     Arm_SetJointImmediate(idx, (int16_t)(next / 100));
 }
 
-/* 夹爪：扳机深度 = 速度，直接写 PWM */
-static void Arm_GripperStep(const Padstate *pad)
+/* 夹爪：180° 定位舵机，扳机深度 = 角速度。
+ * 和连续旋转舵机不一样，这里不能"直接写速度指令"，而是把扳机积分成
+ * 目标角度（0.01°），再交给 Arm_RateStep 限幅到 ±ARM_GRIP_LIMIT_DEG 后写脉宽。
+ * 松开扳机 -> 角速度 0 -> 目标角度保持 -> 夹爪停在原地（不会自己溜）。 */
+static void Arm_GripperStep(const Padstate *pad, uint32_t dt)
 {
-    int16_t grip_speed = 0;
+    int16_t rate = 0;
 
     if (pad->rt > PAD_GRIP_DEADZONE) {
-        grip_speed = (int16_t)((int32_t)pad->rt * PAD_GRIP_RATE / 255);
-        if (grip_speed < PAD_GRIP_MIN_SPEED) grip_speed = PAD_GRIP_MIN_SPEED;
-        grip_speed = (int16_t)(-grip_speed);           /* RT: 闭合 */
+        rate = (int16_t)((int32_t)pad->rt * PAD_GRIP_RATE / 255);
+        rate = (int16_t)(-rate);                       /* RT: 闭合（角度往负走） */
     } else if (pad->lt > PAD_GRIP_DEADZONE) {
-        grip_speed = (int16_t)((int32_t)pad->lt * PAD_GRIP_RATE / 255);
-        if (grip_speed < PAD_GRIP_MIN_SPEED) grip_speed = PAD_GRIP_MIN_SPEED;
-        /* LT: 张开 */
+        rate = (int16_t)((int32_t)pad->lt * PAD_GRIP_RATE / 255);  /* LT: 张开（往正走） */
     }
 
-    JointState *gst = &s_js[(uint8_t)J_GRIPPER];
-    if (gst->cur != grip_speed || gst->active) {
-        gst->active     = 0;
-        gst->cur        = grip_speed;
-        gst->from       = grip_speed;
-        gst->to         = grip_speed;
-        gst->elapsed_ms = 0;
-        gst->total_ms   = 0;
-        Arm_WriteJoint((uint8_t)J_GRIPPER, grip_speed);
+    if (rate == 0) {
+        s_rate_acc[(uint8_t)J_GRIPPER] = 0;            /* 松开就停，不留积分余量 */
+        return;
     }
+
+    /* 撞到 ±60° 限位后 Arm_RateStep 会自己钳住目标，不会再往外写，
+     * 这里只管按速度积分。 */
+    Arm_RateStep((uint8_t)J_GRIPPER, rate, dt);
 }
 
 void Arm_ApplyPad(const Padstate *pad)
@@ -616,7 +773,10 @@ void Arm_ApplyPad(const Padstate *pad)
     uint32_t rise  = btn & ~s_last_buttons;
     s_last_buttons = btn;
 
-    if (rise & PAD_X) { Arm_Stop(); return; }
+    if (rise & PAD_RS) { Arm_Stop(); return; }                      /* 急停（原 X 键） */
+    if (rise & PAD_LB) { Arm_PlayAction(ARM_ACTION_LB); return; }   /* LB：3 个动作 */
+    if (rise & PAD_RB) { Arm_PlayAction(ARM_ACTION_RB); return; }   /* RB：3 个动作 */
+    if (rise & PAD_X)  { Arm_PlayAction(ARM_ACTION_X);  return; }   /* X ：2 个动作 */
     if (rise & PAD_A) { Arm_GotoPose(ARM_POSE_BTN_A, ARM_POSE_MOVE_MS); return; }
     if (rise & PAD_B) { Arm_GotoPose(ARM_POSE_BTN_B, ARM_POSE_MOVE_MS); return; }
     if (rise & PAD_Y) { Arm_GotoPose(0, ARM_POSE_MOVE_MS); return; }   /* HOME = 姿态 0 */
@@ -655,5 +815,5 @@ void Arm_ApplyPad(const Padstate *pad)
     }
 
     /* ---------- 夹爪 ---------- */
-    Arm_GripperStep(pad);
+    Arm_GripperStep(pad, dt);
 }

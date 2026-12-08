@@ -11,10 +11,10 @@
 #include "line_pid.h"
 #include "arm.h"
 #include "pad.h"
-#define KP              0.07f
+#define KP              0.06f
 #define KI              0.0f
 #define KD              0.8f
-#define TRACK_BASE_VX   67
+#define TRACK_BASE_VX   64
 #define TRACK_TURN_VX   1
 #define TRACK_TURN_W    17
 #define TRACK_W_MAX     25
@@ -48,7 +48,7 @@ void App_Init(void)
   Chassis_Init();
   Track_Init();
   Arm_Init();
-  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_5, GPIO_PIN_RESET);
+  Arm_EnableOutputs();   /* 初始化没成功就不要打开输出：宁可不转，也别放出未知波形 */
   LinePid_Init(&s_track_pid, KP, KI, KD, (float)TRACK_W_MAX);
   App_Mode_Init();
 }
