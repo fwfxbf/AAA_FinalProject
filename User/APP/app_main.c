@@ -63,9 +63,13 @@ void App_Loop(void)
   {
 
     const Padstate *p = Pad_Get();
-    ly2vx = p->ly / 500;
-    lx2vy = p->lx / -500;
-    rx2w  = p->rx / -2000;   /* 手柄数据转速度 */
+    // ly2vx = Fwfx((p->ly / 450), 0, (32768 / 450), 30, 100);
+    // lx2vy = Fwfx((p->lx / 450), 0, (32768 / 450), 30, 100);
+    // rx2w  = p->rx / -1800;   /* 手柄数据转速度 */
+
+    ly2vx = p->ly / 450;
+    lx2vy = p->lx / -450;
+    rx2w  = p->rx / -1800;   /* 手柄数据转速度 */
 
     if (mode == MODE_TRACK && last_mode != MODE_TRACK)  Track_Init();
     last_mode = mode;
@@ -144,7 +148,7 @@ void App_Loop(void)
         Arm_Tick();
         if (s_state_ms - s_last_log_ms >= 500U)
         {
-          Bsp_Printf("[ARM] base:%d sh:%d el:%d wp:%d wr:%d grip:%d i2c_err:%u\r\n",
+          Bsp_Printf("[ARM] %d, %d, %d, %d, %d, %d i2c_err:%u\r\n",
                      Arm_GetJoint(J_BASE), Arm_GetJoint(J_SHOULDER), Arm_GetJoint(J_ELBOW),
                      Arm_GetJoint(J_WRIST_P), Arm_GetJoint(J_WRIST_R), Arm_GetJoint(J_GRIPPER),
                      (unsigned)Bsp_I2c_ErrorCount(BSP_I2C1));

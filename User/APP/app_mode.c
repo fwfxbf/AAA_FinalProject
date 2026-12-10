@@ -107,6 +107,7 @@ void App_Mode_Update(void)
     key_flag = 0;
     if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_15) == GPIO_PIN_SET)
     {
+      HAL_GPIO_WritePin(SERVO_OE_GPIO_Port, SERVO_OE_Pin, GPIO_PIN_SET);
       App_Mode_Set(MODE_IDLE);
     }
   }
