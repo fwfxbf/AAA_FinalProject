@@ -22,9 +22,11 @@ enum {
     ARM_ACTION_GRAB = 0,
     ARM_ACTION_RELEASE,
     ARM_ACTION_HOME,
-    ARM_ACTION_LB,      /* LB 触发：3 个动作 */
-    ARM_ACTION_RB,      /* RB 触发：3 个动作 */
-    ARM_ACTION_X,       /* X  触发：2 个动作（原 X 急停已挪到 RS） */
+    ARM_ACTION_LB,      /* LB 触发（表在 arm.c，步数随便加删） */
+    ARM_ACTION_RB,      /* RB 触发 */
+    ARM_ACTION_X,       /* X 触发（原 X 急停已挪到 RS） */
+    ARM_ACTION_DPAD_L,  /* 十字键 ← 触发 */
+    ARM_ACTION_DPAD_R,  /* 十字键 → 触发 */
     ARM_ACTION_COUNT
 };
 

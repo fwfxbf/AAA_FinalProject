@@ -133,16 +133,16 @@ static const ActionStep s_act_home[] = {
  *   - 夹爪列：-60 全夹 / 0 半开（中位，不是"停"）/ +60 全开。
  *   - 过渡时间宁大勿小：大了只是到位后原地等，不影响角度；
  *     给小了会这一步还没走完就被下一步打断，看着一顿一顿的。
- *   - 三张表里现在填的是 HOME 姿态的占位数据，直接烧录也不会乱甩机械臂。
+ *   - 没填过的表里是 HOME 姿态的占位数据，直接烧录也不会乱甩机械臂。
  *     把自己要的角度写进标了 TODO 的那几行即可。
  *   - 增删行不用改别的地方：每组的"动作个数"是用 sizeof 现算的，
  *     想加第 4 个动作就再拷一行。
  */
 static const ActionStep s_act_lb[] = {          /* LB：4 个动作 */
-    { {  -10,   -7,  -34,  30,  -31,  -60 }, 400 },  /* 动作 1  TODO 填角度/时间 */
-    { {  -10,   -7,  -34,  43,  -31,  -60 }, 500 },   /* 动作 2  TODO 填角度/时间 */
-    { {  -10,   25,  -66,  49,  -25,  -60 }, 500 },  /* 动作 3  TODO 填角度/时间 */
-    { {    0,   50,  -66,  40,    0,  -60 }, 400 },  /* 动作 4  TODO 填角度/时间 */
+    { {  -10,   -7,  -34,  30,  -31,  -60 }, 400 },
+    { {  -10,   -7,  -34,  43,  -31,  -60 }, 500 },
+    { {  -10,   25,  -66,  49,  -25,  -60 }, 500 },
+    { {    0,   50,  -66,  40,    0,  -60 }, 400 },
 };
 
 static const ActionStep s_act_rb[] = {          /* RB：4 个动作 */
@@ -153,8 +153,17 @@ static const ActionStep s_act_rb[] = {          /* RB：4 个动作 */
 };
 
 static const ActionStep s_act_x[] = {           /* X：2 个动作 */
-    { {  -3, -90, 31, 40, 0, 0 }, 1500 },  /* 动作 1  TODO 填角度/时间 */
-    { {  -3, -90, 31, 40, 0, 0 }, 1000 },  /* 动作 2  TODO 填角度/时间 */
+    { {  -3, -90, 31, 40, 0, 0 }, 1500 },
+    { {  -3, -90, 31, 40, 0, 0 }, 1000 },
+};
+
+static const ActionStep s_act_dpad_l[] = {      /* 十字键 ← */
+    { {    0, -27, -28, -20, 0, 30 }, 1300 },
+};
+
+static const ActionStep s_act_dpad_r[] = {      /* 十字键 → */
+    { {   0, -27, -28, -20,  0,  -60  }, 700 },
+    { {   0,  50, -66,  40,  0,  -60  }, 1000 },
 };
 
 typedef struct {
@@ -169,11 +178,13 @@ static const ActionDef s_actions[ARM_ACTION_COUNT] = {
     { s_act_lb,      (uint8_t)(sizeof(s_act_lb)      / sizeof(s_act_lb[0]))      },
     { s_act_rb,      (uint8_t)(sizeof(s_act_rb)      / sizeof(s_act_rb[0]))      },
     { s_act_x,       (uint8_t)(sizeof(s_act_x)       / sizeof(s_act_x[0]))       },
+    { s_act_dpad_l,  (uint8_t)(sizeof(s_act_dpad_l)  / sizeof(s_act_dpad_l[0]))  },
+    { s_act_dpad_r,  (uint8_t)(sizeof(s_act_dpad_r)  / sizeof(s_act_dpad_r[0]))  },
 };
 
 /* 串口日志用：名字要和上面的 s_actions 顺序一一对应 */
 static const char *const s_action_name[ARM_ACTION_COUNT] = {
-    "GRAB", "RELEASE", "HOME", "LB", "RB", "X"
+    "GRAB", "RELEASE", "HOME", "LB", "RB", "X", "DPAD_L", "DPAD_R"
 };
 
 static const ActionDef *s_playing   = 0;
@@ -667,14 +678,15 @@ void Arm_Tick(void)
 
 /* ================== 手柄映射 ================== */
 /* 正常模式（MODE_ARM）
- *   十字键 ← / →   -> J_BASE     ch0 底座回转（慢速）
- *   十字键 ↑ / ↓   -> J_SHOULDER ch6 大臂升降
+ *   左摇杆 X       -> J_BASE     ch0 底座回转
  *   左摇杆 Y       -> J_ELBOW    ch2 小臂俯仰
+ *   十字键 ↑ / ↓   -> J_SHOULDER ch6 大臂升降
+ *   十字键 ← / →   -> 播放动作组 ARM_ACTION_DPAD_L / ARM_ACTION_DPAD_R（表在下面自己填）
  *   右摇杆 X / Y   -> J_WRIST_R / J_WRIST_P  ch4 腕回转 / ch3 腕俯仰
  *   LT / RT        -> J_GRIPPER 位置控制（深度=张开/闭合角速度，松开就停住）
- *   LB             -> 播放动作组 ARM_ACTION_LB（3 个动作，表在下面自己填）
- *   RB             -> 播放动作组 ARM_ACTION_RB（3 个动作，表在下面自己填）
- *   X              -> 播放动作组 ARM_ACTION_X （2 个动作，表在下面自己填）
+ *   LB             -> 播放动作组 ARM_ACTION_LB（表在下面自己填）
+ *   RB             -> 播放动作组 ARM_ACTION_RB（表在下面自己填）
+ *   X              -> 播放动作组 ARM_ACTION_X （表在下面自己填）
  *   A / B          -> 走到姿态 ARM_POSE_BTN_A / ARM_POSE_BTN_B（见 arm.h）
  *   Y              -> 回 HOME（姿态 0）
  *   RS（右摇杆按下）-> 急停（冻结所有关节）
@@ -682,7 +694,7 @@ void Arm_Tick(void)
 
 #define PAD_STICK_DEADZONE   4000      /* 摇杆死区（轴范围 ±32768），老手柄漂移常 3000+ */
 #define PAD_STICK_RATE       60        /* 满偏速度 deg/s */
-#define PAD_BASE_RATE        30        /* 底座用十字键，慢一点 */
+#define PAD_BASE_RATE        30        /* 底座用左摇杆 X，慢一点 */
 #define PAD_ELBOW_RATE       45
 #define PAD_SHOULDER_RATE    40        /* 大臂按住旋转速度 deg/s */
 #define PAD_GRIP_DEADZONE    20        /* 扳机死区，0~255 */
@@ -774,9 +786,11 @@ void Arm_ApplyPad(const Padstate *pad)
     s_last_buttons = btn;
 
     if (rise & PAD_RS) { Arm_Stop(); return; }                      /* 急停（原 X 键） */
-    if (rise & PAD_LB) { Arm_PlayAction(ARM_ACTION_LB); return; }   /* LB：3 个动作 */
-    if (rise & PAD_RB) { Arm_PlayAction(ARM_ACTION_RB); return; }   /* RB：3 个动作 */
-    if (rise & PAD_X)  { Arm_PlayAction(ARM_ACTION_X);  return; }   /* X ：2 个动作 */
+    if (rise & PAD_LB) { Arm_PlayAction(ARM_ACTION_LB); return; }   /* LB */
+    if (rise & PAD_RB) { Arm_PlayAction(ARM_ACTION_RB); return; }   /* RB */
+    if (rise & PAD_X)  { Arm_PlayAction(ARM_ACTION_X);  return; }   /* X  */
+    if (rise & PAD_DPAD_LEFT)  { Arm_PlayAction(ARM_ACTION_DPAD_L); return; }   /* 十字键 ← */
+    if (rise & PAD_DPAD_RIGHT) { Arm_PlayAction(ARM_ACTION_DPAD_R); return; }   /* 十字键 → */
     if (rise & PAD_A) { Arm_GotoPose(ARM_POSE_BTN_A, ARM_POSE_MOVE_MS); return; }
     if (rise & PAD_B) { Arm_GotoPose(ARM_POSE_BTN_B, ARM_POSE_MOVE_MS); return; }
     if (rise & PAD_Y) { Arm_GotoPose(0, ARM_POSE_MOVE_MS); return; }   /* HOME = 姿态 0 */
@@ -793,6 +807,9 @@ void Arm_ApplyPad(const Padstate *pad)
     if (dt > 100U) dt = 100U;
     if (dt == 0U)  dt = 1U;
 
+    /* ---------- 左摇杆 X：底座（ch0） ---------- */
+    Arm_RateStep((uint8_t)J_BASE, Pad_AxisToRate(pad->lx, PAD_BASE_RATE), dt);
+
     /* ---------- 左摇杆 Y：小臂（ch2） ---------- */
     Arm_RateStep((uint8_t)J_ELBOW, Pad_AxisToRate(pad->ly, PAD_ELBOW_RATE), dt);
 
@@ -800,18 +817,15 @@ void Arm_ApplyPad(const Padstate *pad)
     Arm_RateStep((uint8_t)J_WRIST_R, Pad_AxisToRate(pad->rx, PAD_STICK_RATE), dt);
     Arm_RateStep((uint8_t)J_WRIST_P, Pad_AxisToRate(pad->ry, PAD_STICK_RATE), dt);
 
-    /* ---------- 十字键：← → 底座（ch0），↑ ↓ 大臂（ch6） ---------- */
+    /* ---------- 十字键 ↑ ↓：大臂（ch6）
+     * ← → 已经让给动作组了（在上面上升沿那里），这里只留上下。 */
     {
-        int16_t base_rate = 0;
-        int16_t sh_rate   = 0;
+        int16_t sh_rate = 0;
 
-        if (btn & PAD_DPAD_LEFT)  base_rate = -PAD_BASE_RATE;
-        if (btn & PAD_DPAD_RIGHT) base_rate = +PAD_BASE_RATE;
-        if (btn & PAD_DPAD_UP)    sh_rate   = +PAD_SHOULDER_RATE;
-        if (btn & PAD_DPAD_DOWN)  sh_rate   = -PAD_SHOULDER_RATE;
+        if (btn & PAD_DPAD_UP)   sh_rate = +PAD_SHOULDER_RATE;
+        if (btn & PAD_DPAD_DOWN) sh_rate = -PAD_SHOULDER_RATE;
 
-        Arm_RateStep((uint8_t)J_BASE,     base_rate, dt);
-        Arm_RateStep((uint8_t)J_SHOULDER, sh_rate,   dt);
+        Arm_RateStep((uint8_t)J_SHOULDER, sh_rate, dt);
     }
 
     /* ---------- 夹爪 ---------- */
