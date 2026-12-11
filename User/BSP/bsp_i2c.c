@@ -17,6 +17,7 @@
 #include "bsp_uart.h"    /* Bsp_Printf */
 #include "i2c.h"        /* CubeMX 生成：extern hi2c1/hi2c2; MX_I2C1_Init/MX_I2C2_Init */
 #include <stdio.h>
+#include <string.h>
 
 typedef struct {
     I2C_HandleTypeDef *h;
@@ -25,6 +26,8 @@ typedef struct {
     uint16_t           sda;
     uint32_t           err;
 } BspI2cCtx;
+
+static BspI2cStats s_stats[BSP_I2C_NUM];
 
 /* 总线表：改引脚只改这里，不要散落到各个函数里 */
 static BspI2cCtx s_ctx[BSP_I2C_NUM] = {
@@ -217,4 +220,53 @@ void Bsp_I2c_BusRecover(BspI2cBus bus)
 uint32_t Bsp_I2c_ErrorCount(BspI2cBus bus)
 {
     return s_ctx[bus].err;
+}
+
+const BspI2cStats *Bsp_I2c_GetStats(BspI2cBus bus)
+{
+    return &s_stats[bus];
+}
+
+/* -------------------------------------------------------------------------- */
+/* 写 + 回读校验                                                              */
+/* -------------------------------------------------------------------------- */
+/* I2C 没有 CRC：SDA 上多一个/少一个时钟边沿，数据整字节移位，但 ACK 照样回，
+ * HAL 返回 HAL_OK，错误计数不涨——寄存器已经歪了，且没人知道。
+ * 唯一可靠的发现方式是写完立刻读回来比对。 */
+bool Bsp_I2c_MemWriteVerified(BspI2cBus bus, uint8_t addr7, uint8_t reg,
+                              const uint8_t *buf, uint16_t len)
+{
+    uint8_t rb[8];
+
+    if ((buf == NULL) || (len == 0U) || (len > sizeof(rb))) {
+        return false;
+    }
+
+    /* 只重试"读回来不一致"（总线活着，代价很小）。
+     * HAL 直接报错通常意味着总线卡死，一次传输就是 BSP_I2C_TIMEOUT_MS，
+     * 再重试只会把主循环拖成几百 ms，反而更危险。 */
+    for (uint8_t attempt = 0U; attempt < 2U; attempt++) {
+        if (!Bsp_I2c_MemWrite(bus, addr7, reg, buf, len)) {
+            s_stats[bus].fail++;
+            Bsp_I2c_BusRecover(bus);      /* 当场救一次总线 */
+            s_stats[bus].recover++;
+            return false;
+        }
+
+        if (!Bsp_I2c_MemRead(bus, addr7, reg, rb, len)) {
+            s_stats[bus].fail++;
+            Bsp_I2c_BusRecover(bus);
+            s_stats[bus].recover++;
+            return false;
+        }
+
+        if (memcmp(buf, rb, len) == 0) {
+            s_stats[bus].ok++;
+            return true;
+        }
+
+        s_stats[bus].verify_fail++;       /* ← 静默错位在这里现形 */
+    }
+
+    return false;
 }
